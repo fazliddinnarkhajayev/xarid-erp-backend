@@ -14,6 +14,6 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 # Operatsion skriptlar (administrator yaratish/parol tiklash) — docker exec orqali
 COPY scripts ./scripts
-EXPOSE 3000
+EXPOSE 3200
 # Migratsiya (+ bo‘sh bazada demo seed) va API
 CMD ["sh", "-c", "node dist/database/migrate.js ${SEED_DEMO:+--seed} && node dist/main.js"]

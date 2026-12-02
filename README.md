@@ -19,7 +19,7 @@ xarid-erp/
 docker compose up --build
 ```
 
-- UI: http://localhost:8080. API: http://localhost:3000/api (health: `/api/health`).
+- UI: http://localhost:8080. API: http://localhost:3200/api (health: `/api/health`).
 - Baza bo‘sh bo‘lsa, migratsiya ishlaydi va demo ma’lumot yuklanadi (`SEED_DEMO=1`, default).
 - Productionda `SEED_DEMO=` va `JWT_SECRET=...` ni bering.
 
@@ -33,8 +33,8 @@ warranty-bot-backend va warranty-hub-admin bilan bir xil usul, o‘sha serverga.
 
 | Konteyner | Port (server) | Vazifa |
 |---|---|---|
-| `xarid-erp-backend` | `127.0.0.1:3100` → 3000 | API. Ishga tushganda migratsiyalar avtomatik (`migrate.js`); xato bo‘lsa deploy log bilan yiqiladi |
-| `xarid-erp-ui` | `3130` → 80 | nginx: SPA + `/api/*` → `xarid-erp-backend:3000` (tarmoq ichida; bir origin, CORS kerak emas) |
+| `xarid-erp-backend` | `127.0.0.1:3200` (ichkarida ham 3200) | API. Ishga tushganda migratsiyalar avtomatik (`migrate.js`); xato bo‘lsa deploy log bilan yiqiladi |
+| `xarid-erp-ui` | `3130` → 80 | nginx: SPA + `/api/*` → `xarid-erp-backend:3200` (tarmoq ichida; bir origin, CORS kerak emas) |
 
 Mavjud konteynerlar (`warranty-backend` :3000, `warrant-ui` :3030) bilan to‘qnashmaydi.
 
@@ -66,12 +66,12 @@ cd xarid-erp-backend
 cp .env.example .env          # DB_* ni o‘z bazangizga moslang
 npm install
 npm run db:reset              # rollback → migrate → seed
-npm run start:dev             # http://localhost:3000/api
+npm run start:dev             # http://localhost:3200/api
 
 # Frontend (alohida terminalda)
 cd xarid-erp-ui
 npm install
-npm run dev                   # http://localhost:5173, /api → localhost:3000 proxy
+npm run dev                   # http://localhost:5173, /api → localhost:3200 proxy
 ```
 
 ### Seed foydalanuvchilari (parol: `demo1234`, faqat dev/test bazasi uchun)

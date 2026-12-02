@@ -85,7 +85,7 @@ jobs:
 
       - name: Create .env file from GitHub Secrets
         run: |
-          echo "PORT=3000"                                        >> .env
+          echo "PORT=3200"                                        >> .env
           echo "NODE_ENV=production"                              >> .env
           echo "APP_TZ=Asia/Tashkent"                             >> .env
           echo "DB_HOST=${{ secrets.DB_HOST }}"                   >> .env
@@ -139,7 +139,7 @@ jobs:
               --name xarid-erp-backend \
               --network xarid-erp \
               --add-host=host.docker.internal:host-gateway \
-              -p 127.0.0.1:3100:3000 \
+              -p 127.0.0.1:3200:3200 \
               -d \
               --restart unless-stopped \
               ghcr.io/${{ env.REPO_OWNER }}/xarid-erp-backend:latest

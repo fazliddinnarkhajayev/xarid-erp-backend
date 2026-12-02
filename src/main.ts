@@ -13,7 +13,7 @@ export async function configureApp(app: import('@nestjs/common').INestApplicatio
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   await configureApp(app);
-  const port = Number(process.env.PORT || 3000);
+  const port = Number(process.env.PORT || 3200);
   await app.listen(port);
   Logger.log(`Xarid ERP API: http://localhost:${port}/api`, 'Bootstrap');
 }
