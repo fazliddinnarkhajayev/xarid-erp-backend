@@ -143,24 +143,30 @@ export class PurchaseOrdersService {
   }
 
   /**
-   * To‘liq tahrirlash — istalgan holatda (qoralama, tasdiqlangan, bekor qilingan). Buyurtma asosida xarid bo‘lsa
-   * faqat ma’lumot yaxlitligi uchun cheklovlar: kompaniya/ta’minotchi/valyuta o‘zgarmaydi (xaridlar shundan olingan),
-   * sana birinchi xariddan keyin bo‘lmaydi, xaridda ishlatilgan qator o‘chirilmaydi, mahsuloti o‘zgarmaydi va
-   * miqdori xarid qilingandan (postlangan + qoralama) kam bo‘lmaydi.
+   * To‘liq tahrirlash — istalgan holatda va barcha maydonlar. Buyurtma asosidagi xaridlarga o‘zgarish ko‘chiriladi:
+   * ta’minotchi/valyuta xaridlarga (postlanganlarida ledger ham), qator mahsuloti xarid qatorlariga.
+   * Qolgan cheklovlar (boshqa hujjatlar buzilmasligi uchun): xaridlarga to‘lov bo‘lsa ta’minotchi/valyuta o‘zgarmaydi
+   * (to‘lov eski ta’minotchiga qilingan); faol xarid bo‘lsa kompaniya o‘zgarmaydi (ombor shu kompaniyaniki);
+   * xaridda ishlatilgan qator o‘chirilmaydi va miqdori xarid qilingandan kam bo‘lmaydi (buyurtmadan ortiq xarid yo‘q).
    */
   async update(id: string, dto: OrderDto, user: AuthUser) {
     return this.db.transaction(async (trx) => {
       const o = await this.lockOrder(trx, id, user);
-      const purchases = await trx('purchases').where({ order_id: id }).select('number', 'date', 'status');
+      const purchases = await trx('purchases').where({ order_id: id }).forUpdate().select('id', 'number', 'date', 'status', 'total', 'posted_at');
       const active = purchases.filter((p) => p.status !== 'CANCELLED');
       if (dto.companyId !== o.company_id) {
-        if (purchases.length) throw invalid('COMPANY_LOCKED', `Buyurtma asosida xarid bor (${purchases[0].number}) — kompaniya o‘zgarmaydi.`, 'companyId');
+        if (active.length) throw invalid('COMPANY_LOCKED', `Buyurtma asosida faol xarid bor (${active[0].number}) — kompaniya o‘zgarmaydi (ombor shu kompaniyaniki).`, 'companyId');
         assertCompany(user, dto.companyId);
       }
-      if (active.length && dto.supplierId !== o.supplier_id) throw invalid('SUPPLIER_LOCKED', `Buyurtma asosida xarid bor (${active[0].number}) — ta’minotchi o‘zgarmaydi.`, 'supplierId');
-      if (active.length && dto.currency !== o.currency) throw invalid('CURRENCY_LOCKED', `Buyurtma asosida xarid bor (${active[0].number}) — valyuta o‘zgarmaydi.`, 'currency');
-      const first = active.map((p) => String(p.date)).sort()[0];
-      if (first && dto.date > first) throw invalid('DATE_AFTER_PURCHASE', `Sana birinchi xarid sanasidan (${first}) keyin bo‘lmasin.`, 'date');
+      const headChanged = dto.supplierId !== o.supplier_id || dto.currency !== o.currency;
+      if (headChanged && purchases.length) {
+        const paid = await trx('payment_allocations as a').join('purchases as p', 'p.id', 'a.purchase_id')
+          .whereIn('a.purchase_id', purchases.map((p) => p.id)).whereNull('a.reversed_at').first('p.number');
+        if (paid) {
+          const what = dto.supplierId !== o.supplier_id ? 'ta’minotchi' : 'valyuta';
+          throw invalid(dto.supplierId !== o.supplier_id ? 'SUPPLIER_LOCKED' : 'CURRENCY_LOCKED', `${paid.number} xaridiga to‘lov bor — ${what} o‘zgarmaydi. Avval to‘lovni kassada bekor qiling.`, dto.supplierId !== o.supplier_id ? 'supplierId' : 'currency');
+        }
+      }
       const { totals, lines } = await this.prepareLines(trx, dto, o.supplier_id);
 
       const existing = await trx('purchase_order_lines').where({ order_id: id }).select('id', 'product_id');
@@ -178,7 +184,6 @@ export class PurchaseOrdersService {
         const st = cur ? stats.find((x) => x.id === cur.id) : undefined;
         if (!st) continue;
         const taken = D(st.purchased).plus(st.inDraft);
-        if (taken.gt(0) && l.product_id !== cur!.product_id) throw invalid('LINE_PRODUCT_LOCKED', `${i + 1}-qator xaridda ishlatilgan — mahsulotini o‘zgartirib bo‘lmaydi.`, `lines.${i}.productId`);
         if (D(l.qty).lt(taken)) throw invalid('QTY_BELOW_PURCHASED', `${i + 1}-qator, ${l.name}: xarid qilingan ${taken.toString().replace('.', ',')} ${l.unit} — miqdor bundan kam bo‘lmasin.`, `lines.${i}.qty`);
       }
       for (const [i, l] of lines.entries()) {
@@ -190,7 +195,21 @@ export class PurchaseOrdersService {
         company_id: dto.companyId, supplier_id: dto.supplierId, currency: dto.currency, date: dto.date, expected_date: dto.expectedDate ?? null,
         overall_discount: dto.overallDiscount, total: totals.total.toString(), comment: dto.comment, updated_at: trx.fn.now(),
       });
-      await this.audit.log(trx, 'order', id, 'Tahrirlandi', user.id, `Summa ${fmtMoney(totals.total, dto.currency)}`);
+      // Buyurtma asosidagi xaridlarga ko‘chirish
+      for (const [i, l] of lines.entries()) {
+        const lineId = dto.lines[i].id;
+        const cur = lineId ? existing.find((e) => e.id === lineId) : undefined;
+        if (cur && cur.product_id !== l.product_id) {
+          await trx('purchase_lines').where({ order_line_id: cur.id }).update({ product_id: l.product_id, name: l.name, unit: l.unit });
+        }
+      }
+      if (headChanged && purchases.length) {
+        await trx('purchases').whereIn('id', purchases.map((p) => p.id)).update({ supplier_id: dto.supplierId, currency: dto.currency, updated_at: trx.fn.now() });
+        await trx('supplier_ledger_entries').where({ doc_type: 'purchase' }).whereIn('doc_id', purchases.map((p) => p.id))
+          .update({ supplier_id: dto.supplierId, currency: dto.currency });
+        for (const p of purchases) await this.audit.log(trx, 'purchase', p.id, 'Buyurtmadan yangilandi', user.id, 'Ta’minotchi/valyuta buyurtma bilan birga o‘zgardi');
+      }
+      await this.audit.log(trx, 'order', id, 'Tahrirlandi', user.id, `Summa ${fmtMoney(totals.total, dto.currency)}${headChanged && purchases.length ? ` · ${purchases.length} ta xaridga ko‘chirildi` : ''}`);
       return { id };
     });
   }

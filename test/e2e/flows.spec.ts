@@ -757,13 +757,34 @@ describe('buyurtma va xaridni istalgan holatda tahrirlash', () => {
     expect(ok.status).toBe(200);
     const d = (await api().get(`/purchase-orders/${o.body.id}`)).body;
     expect(d).toMatchObject({ status: 'CONFIRMED', comment: 'Yangilandi', total: 77 });
-    // cheklovlar
-    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ supplierId: s3 }))).body.error.code).toBe('SUPPLIER_LOCKED');
-    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ currency: 'EUR' }))).body.error.code).toBe('CURRENCY_LOCKED');
-    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ date: '2026-12-05' }))).body.error.code).toBe('DATE_AFTER_PURCHASE');
+    // qolgan cheklovlar: miqdor xarid qilingandan kam emas, ishlatilgan qator o‘chirilmaydi, faol xaridda kompaniya o‘zgarmaydi
     expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[0].id, productId: pa, qty: 5, price: 5 }] }))).body.error.code).toBe('QTY_BELOW_PURCHASED');
-    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[0].id, productId: pb, qty: 10, price: 5 }] }))).body.error.code).toBe('LINE_PRODUCT_LOCKED');
     expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[1].id, productId: pb, qty: 4, price: 2 }] }))).body.error.code).toBe('LINE_IN_USE');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ companyId: await companyId('GC') }))).body.error.code).toBe('COMPANY_LOCKED');
+
+    // ta’minotchi, valyuta, sana va mahsulot — o‘zgaradi va xaridga ko‘chiriladi (ledger ham)
+    const bal1 = await balance(vt, s1, 'USD');
+    const bal3 = await balance(vt, s3, 'EUR');
+    const all = await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ supplierId: s3, currency: 'EUR', date: '2026-12-05', lines: [{ id: lines[0].id, productId: pb, qty: 10, price: 5 }, { id: lines[1].id, productId: pb, qty: 4, price: 2 }] }));
+    expect(all.status).toBe(200);
+    const pd = (await api().get(`/purchases/${pr.body.id}`)).body;
+    expect(pd).toMatchObject({ supplier: { id: s3 }, currency: 'EUR' });
+    expect(pd.lines[0].productId).toBe(pb);
+    expect(await balance(vt, s1, 'USD')).toBe(bal1 + 30);
+    expect(await balance(vt, s3, 'EUR')).toBe(bal3 - 30);
+
+    // xaridga to‘lov bo‘lsa ta’minotchi va valyuta o‘zgarmaydi
+    const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
+    const o3 = await api('dilnoza').post('/purchase-orders', body);
+    await api().post(`/purchase-orders/${o3.body.id}/confirm`);
+    const l3 = (await api().get(`/purchase-orders/${o3.body.id}`)).body.lines;
+    const p3 = await api('dilnoza').post('/purchases', { orderId: o3.body.id, warehouseId: wh, date: '2026-12-02', lines: [{ orderLineId: l3[0].id, qty: 1 }] });
+    await api().post(`/purchases/${p3.body.id}/post`);
+    expect((await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'SUPPLIER_PAYMENT', purchaseId: p3.body.id, date: '2026-12-02', amount: 1, comment: '', post: true })).status).toBe(201);
+    const k3 = (over: object) => ({ ...body, lines: l3.map((l: any) => ({ id: l.id, productId: l.productId, qty: l.qty, price: l.price })), ...over });
+    expect((await api('dilnoza').patch(`/purchase-orders/${o3.body.id}`, k3({ supplierId: s3 }))).body.error.code).toBe('SUPPLIER_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o3.body.id}`, k3({ currency: 'EUR' }))).body.error.code).toBe('CURRENCY_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o3.body.id}`, k3({ comment: 'ok', date: '2026-12-10' }))).status).toBe(200);
 
     // xaridsiz, bekor qilingan buyurtma ham tahrirlanadi (ta’minotchi ham)
     const o2 = await api('dilnoza').post('/purchase-orders', body);
