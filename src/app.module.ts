@@ -14,6 +14,7 @@ import { UsersModule } from './modules/users/users.module';
 import { RolesModule } from './modules/roles/roles.module';
 import { ReferencesModule } from './modules/references/references.module';
 import { SuppliersModule } from './modules/suppliers/suppliers.module';
+import { ClientsModule } from './modules/clients/clients.module';
 import { ProductsModule } from './modules/products/products.module';
 import { PurchaseOrdersModule } from './modules/purchase-orders/purchase-orders.module';
 import { PurchasesModule } from './modules/purchases/purchases.module';
@@ -50,6 +51,7 @@ class HealthController {
     RolesModule,
     ReferencesModule,
     SuppliersModule,
+    ClientsModule,
     ProductsModule,
     PurchaseOrdersModule,
     PurchasesModule,

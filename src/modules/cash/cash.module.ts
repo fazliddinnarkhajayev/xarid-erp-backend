@@ -8,13 +8,15 @@ import { CashService } from './cash.service';
 import { AccountDto, accountSchema, CashDto, cashListQuery, CashListQuery, cashSchema } from './cash.dto';
 
 /** Kassa operatsiyasini yaratish/tahrirlash ruxsati turiga qarab: xarid to‘lovi va xarajat to‘lovi alohida. */
-const OP_PERMISSION: Record<string, Permission> = { SUPPLIER_PAYMENT: 'purchases.pay', PURCHASE_EXPENSE: 'purchase_expenses.pay' };
-const OP_LABEL: Record<string, string> = { SUPPLIER_PAYMENT: 'xarid uchun to‘lov', PURCHASE_EXPENSE: 'xarid xarajatini to‘lash' };
-function assertOpPermission(u: AuthUser, operation: string) {
-  const need = OP_PERMISSION[operation] ?? 'payments.create';
-  if (!u.permissions.includes(need)) {
-    throw forbidden('FORBIDDEN', `Bu amal uchun ruxsatingiz yo‘q (${OP_LABEL[operation] ?? 'kassa operatsiyasi'}: ${need}).`);
-  }
+/** Xaridga bog‘langan to‘lov — purchases.pay; xarid xarajati — purchase_expenses.pay; qolganlari (umumiy, ta’minotchi, mijoz) — payments.create. */
+function opPermission(operation: string, purchaseId?: string | null): [Permission, string] {
+  if (operation === 'SUPPLIER_PAYMENT' && purchaseId) return ['purchases.pay', 'xarid uchun to‘lov'];
+  if (operation === 'PURCHASE_EXPENSE') return ['purchase_expenses.pay', 'xarid xarajatini to‘lash'];
+  return ['payments.create', 'kassa operatsiyasi'];
+}
+function assertOpPermission(u: AuthUser, operation: string, purchaseId?: string | null) {
+  const [need, label] = opPermission(operation, purchaseId);
+  if (!u.permissions.includes(need)) throw forbidden('FORBIDDEN', `Bu amal uchun ruxsatingiz yo‘q (${label}: ${need}).`);
 }
 
 @Controller('cash')
@@ -64,15 +66,16 @@ export class CashController {
 
   @Post('transactions')
   create(@CurrentUser() u: AuthUser, @Body(new ZodValidationPipe(cashSchema)) dto: CashDto) {
-    assertOpPermission(u, dto.operation);
+    assertOpPermission(u, dto.operation, dto.purchaseId);
     if (dto.post && !u.permissions.includes('payments.post')) dto.post = false;
     return this.cash.create(dto, u);
   }
 
   @Patch('transactions/:id')
   async update(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(cashSchema)) dto: CashDto) {
-    assertOpPermission(u, dto.operation);
-    assertOpPermission(u, await this.cash.operationOf(id)); // turini o‘zgartirib, ruxsatni chetlab o‘tmasin
+    assertOpPermission(u, dto.operation, dto.purchaseId);
+    const cur = await this.cash.operationOf(id);
+    assertOpPermission(u, cur.operation, cur.purchaseId); // turini o‘zgartirib, ruxsatni chetlab o‘tmasin
     if (dto.post && !u.permissions.includes('payments.post')) dto.post = false;
     return this.cash.update(id, dto, u);
   }

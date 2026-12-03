@@ -72,6 +72,8 @@ export const EXPENSE_CODES = {
   PURCHASE: 'PURCHASE',
   /** Tizim moddasi: xarid xarajati uchun to‘lov (kassa chiqimi xarid xarajatiga bog‘lanadi). */
   PURCHASE_EXPENSE: 'PURCHASE_EXPENSE',
+  /** Tizim moddasi: ta’minotchiga to‘lov xaridga bog‘lanmasdan (ta’minotchi tanlanadi, qarz kamayadi). */
+  SUPPLIER: 'SUPPLIER',
 } as const;
 export type ExpenseCode = (typeof EXPENSE_CODES)[keyof typeof EXPENSE_CODES];
 export const EXPENSE_CODE_RE = /^[A-Z][A-Z0-9_]{1,31}$/;
@@ -90,6 +92,7 @@ export const DEFAULT_EXPENSE_CATEGORIES: { code: ExpenseCode; name: string; syst
 export const SYSTEM_EXPENSE_CATEGORIES: { code: ExpenseCode; name: string; system: true }[] = [
   { code: 'PURCHASE', name: 'Xarid uchun to‘lov', system: true },
   { code: 'PURCHASE_EXPENSE', name: 'Xarid xarajati uchun to‘lov', system: true },
+  { code: 'SUPPLIER', name: 'Ta’minotchiga to‘lov', system: true },
 ];
 /** 20261204 migratsiyasi uchun (o‘sha paytda kod ustuni yo‘q edi) — o‘zgartirilmasin. */
 export const FALLBACK_EXPENSE_CATEGORY = 'Boshqa xarajatlar';
@@ -125,7 +128,7 @@ export const ROLE_CODES_DB = ['ADMIN', 'PURCHASE_MANAGER', 'CASHIER', 'ACCOUNTAN
  * Boshlang‘ich rollar (RBAC). `key` — eski users.role kodi (migratsiyada moslash uchun).
  * Administrator — tizim roli: barcha ruxsatlar avtomatik, o‘zgartirilmaydi va o‘chirilmaydi.
  */
-const READ_REFS = ['suppliers.read', 'products.read', 'references.read'];
+const READ_REFS = ['suppliers.read', 'expense_suppliers.read', 'clients.read', 'products.read', 'references.read'];
 export const DEFAULT_ROLES: { key: string; name: string; description: string; system?: boolean; permissions: string[] }[] = [
   { key: 'ADMIN', name: 'Administrator', description: 'Barcha bo‘limlar va sozlamalar', system: true, permissions: [] },
   {

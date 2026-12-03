@@ -74,17 +74,13 @@ npm install
 npm run dev                   # http://localhost:5173, /api → localhost:3200 proxy
 ```
 
-### Seed foydalanuvchilari (parol: `demo1234`, faqat dev/test bazasi uchun)
+### Seed (`npm run seed`, `db:reset`)
 
-| Login | Rol | Kompaniyalar |
-|---|---|---|
-| `admin` | Administrator | VERO, GOZO |
-| `dilnoza` | Xarid menejeri | VERO |
-| `bekzod` | Kassir | VERO, GOZO |
-| `malika` | Buxgalter | VERO, GOZO (+ barcha kompaniyalar hisoboti) |
-| `sardor` | Kuzatuvchi | GOZO |
+Boshlang‘ich ma’lumotlar: ma’lumotnomalar (valyuta, birlik, mamlakat, xarajat moddalari va turlari), 2 kompaniya (VERO TOOLS, GOZO CERAMICS), rollar, 5 ta’minotchi, 15 mahsulot, 3 ombor, 3 kassa va **bitta foydalanuvchi — `admin` / `demo1234`** (Administrator, faqat dev). Buyurtma, xarid va kassa hujjatlari yo‘q — toza boshlanadi.
 
-Login sahifasida test foydalanuvchilar ko‘rsatilmaydi. Prod’da seed ishlatilmaydi — birinchi administratorni alohida yarating.
+To‘liq demo stsenariy (qo‘shimcha 4 foydalanuvchi: `dilnoza`, `bekzod`, `malika`, `sardor`; 13 buyurtma, 10 xarid, 13 kassa operatsiyasi) — `src/database/fixtures/demo.ts` → `seedDemo`, e2e testlar ishlatadi.
+
+Login sahifasida test foydalanuvchilar ko‘rsatilmaydi. Prod’da seed ishlatilmaydi — administratorni `scripts/create-admin.js` bilan yarating.
 
 ## Arxitektura
 
@@ -127,7 +123,24 @@ Ro‘yxatlar bir xil andozada qurilgan: sarlavha va segment, yig‘iladigan filt
 - **Ortiqcha xarid taqiqlanadi** (buyurtma asosidagi xaridda): xarid miqdori ≤ buyurtma qatorining qoldig‘i. Postlashda buyurtma qatori `FOR UPDATE` bilan bloklanadi va qoldiq qayta tekshiriladi, shuning uchun parallel postlash ham ortiqcha xaridga olib kelmaydi.
 - **Ledger faqat qo‘shiladi** (`supplier_ledger_entries`). Bekor qilish yozuvni o‘chirmaydi, teskari (storno) yozuv qo‘shadi. Bitta hujjatga bitta yozuv turi kafolatlangan (unique `doc_type, doc_id, entry_type`), shuning uchun takroriy post `409 ALREADY_POSTED` qaytaradi.
 - **Balans belgisi**: manfiy = ta’minotchiga qarzimiz, musbat = ortiqcha to‘lov (faqat eski ma’lumotlarda bo‘lishi mumkin). Balans har bir kompaniya × ta’minotchi × valyuta uchun alohida. Valyutalar o‘zaro qo‘shilmaydi.
-- **Avans yo‘q**: ta’minotchiga to‘lov faqat bitta postlangan xaridga bog‘langan holda qilinadi (`purchaseId` majburiy) va xaridning to‘lanmagan qoldig‘idan oshmaydi. Postlashda to‘lov shu xaridga avtomatik taqsimlanadi (`payment_allocations`); qo‘lda taqsimlash va "Avansdan qoplash" yo‘q.
+- **Tahrirlash istalgan holatda**: buyurtma (qoralama, tasdiqlangan, bekor qilingan) va xarid (qoralama, postlangan, bekor qilingan) to‘liq tahrirlanadi. Faqat ma’lumot yaxlitligi uchun cheklovlar bor:
+  - *Buyurtma asosida xarid bo‘lsa*: kompaniya, ta’minotchi va valyuta o‘zgarmaydi; sana birinchi xariddan keyin bo‘lmaydi; xaridda ishlatilgan qator o‘chirilmaydi, mahsuloti o‘zgarmaydi va miqdori xarid qilingandan (postlangan + qoralama) kam bo‘lmaydi.
+  - *Postlangan xarid*: ledger’dagi `PURCHASE` yozuvi yangi summa, ta’minotchi va sana bilan qayta yoziladi; buyurtma qoldig‘i xaridning o‘z miqdorini hisobga olmay tekshiriladi. To‘lov bo‘lsa ta’minotchi, valyuta va kompaniya o‘zgarmaydi, summa to‘langandan kam bo‘lmaydi. Xarajati bo‘lsa kompaniya o‘zgarmaydi.
+  - *Bekor qilingan postlangan xarid*: `PURCHASE` va `PURCHASE_REVERSAL` birga yangilanadi, balans 0 qoladi.
+- **Ta’minotchiga to‘lov** (kassa → chiqim): ikki xil.
+  - *Xarid uchun to‘lov* (`purchaseId`): xaridning to‘lanmagan qoldig‘idan oshmaydi, postlashda shu xaridga avtomatik taqsimlanadi (`payment_allocations`).
+  - *Ta’minotchiga to‘lov* (tizim moddasi `SUPPLIER`, `supplierId`): xaridga bog‘lanmaydi, faqat ta’minotchi qarzini kamaytiradi (ledger `PAYMENT`, +). Qarz bo‘lmasa, balans musbat bo‘ladi (avans).
+  - Qo‘lda taqsimlash va "Avansdan qoplash" yo‘q.
+- **Xarajat ta’minotchilari** (logistika, bojxona brokeri va h.k.) — alohida bo‘lim (`/expense-suppliers`, ruxsatlar `expense_suppliers.read` / `expense_suppliers.manage`).
+  - Bu `suppliers.kind = 'SERVICE'`: buyurtma va xarid ularga berilmaydi (`SUPPLIER_KIND`), tovar ta’minotchilari ro‘yxatida ko‘rinmaydi.
+  - Xarid xarajatida ta’minotchi majburiy. Xarajat yaratilsa ledger’da `EXPENSE` (−, qarzimiz) yoziladi; tahrirlansa yozuv qayta yoziladi; bekor qilinsa `EXPENSE_REVERSAL` (+).
+  - "Xarid xarajati uchun to‘lov" postlansa `PAYMENT` (+), ya’ni qarz kamayadi; bekor qilinsa `PAYMENT_REVERSAL`.
+  - Akt sverka va balanslar tovar ta’minotchilarinikidek ishlaydi. Ta’minotchisiz eski xarajatlar ledger’ga ta’sir qilmaydi.
+  - To‘lovi bor xarajatning ta’minotchisi, valyutasi va turi o‘zgarmaydi.
+- **Kirim turlari** (kassa → kirim):
+  - *Oddiy kirim* (`GENERAL_INCOME`): hech kimga bog‘lanmaydi, tavsif majburiy.
+  - *Mijozdan to‘lov* (`CLIENT_PAYMENT`, `clientId`): kassaga +, ledger’ga ta’sir qilmaydi. Mijozlar "Mijozlar" bo‘limida yuritiladi (`clients.read` / `clients.manage`).
+  - *Ta’minotchidan vozvrat* (`SUPPLIER_REFUND`, `supplierId`): kassaga +, ledger’da `REFUND` (−), ya’ni bizning qarzimiz oshadi yoki avans kamayadi.
 - **Bekor qilish tartibi**: to‘lovi bor xarid bekor qilinmaydi (`HAS_ALLOCATIONS`) — avval kassada to‘lov bekor qilinadi. To‘lov bekor qilinganda uning barcha taqsimotlari avtomatik qaytariladi va ledger’ga storno yoziladi.
 - **Kassa**: chiqim qoldiqdan oshmaydi (`INSUFFICIENT_FUNDS`, kassa qatori `FOR UPDATE` bilan bloklanadi). Kassa bo‘limidan faqat **umumiy kirim** va **umumiy chiqim** kiritiladi, tavsif majburiy (boshlang‘ich qoldiq ham umumiy kirim sifatida). Xarid to‘lovlari xarid bo‘limidan.
 - **Ma’lumotnomalar** (`/references`): kompaniyalar, omborlar, kassalar, kategoriyalar, o‘lchov birliklari, valyutalar, mamlakatlar, xarajat moddalari, foydalanuvchilar, rollar. O‘chirilmaydi — faolsizlantiriladi. Valyuta/birlik kodi o‘zgarmaydi; ishlatilgan valyuta yoki birlikning aniqligi (kasr xonalari) o‘zgarmaydi. Valyuta aniqligi va birliklar bazadan olinadi (yangi valyuta qo‘shilsa darhol ishlaydi). Miqdor birlik aniqligidan oshmaydi (`QTY_PRECISION`: dona — butun son). Umumiy chiqimda xarajat moddasi majburiy. Xarajat moddasining `code` (masalan `CUSTOMS`) — dastur shartlari uchun enum: yaratishda majburiy, noyob, keyin o‘zgarmaydi (baza triggeri bilan ham); shartlarda nom emas, `EXPENSE_CODES` ishlatilsin. `system` moddalar (hozircha `PURCHASE` — "Xarid uchun to‘lov") faolsizlantirilmaydi.
@@ -151,7 +164,7 @@ Boshlang‘ich rollar (seed/migratsiya): Administrator, Xarid menejeri, Kassir, 
 
 ## Demo stsenariy (PO-001)
 
-Seed holati: **PO-001** buyurtmasida Shanghai Tools’dan 1000 dona drel, 5 USD dan. 800 donasi xarid qilingan, qoldiq 200. VERO bo‘yicha qarz 3 240 USD. Seed’dagi har bir to‘lov bitta xaridga bog‘langan.
+E2e testlardagi demo holat (`seedDemo`, oddiy seed’da yo‘q): **PO-001** buyurtmasida Shanghai Tools’dan 1000 dona drel, 5 USD dan. 800 donasi xarid qilingan, qoldiq 200. VERO bo‘yicha qarz 3 240 USD. Har bir to‘lov bitta xaridga bog‘langan.
 
 1. `dilnoza` → Xaridlar → **Yangi xarid** → PO-001 → 201 dona kiritiladi. Natija: *"Buyurtma qoldig‘i 200"*, saqlash rad etiladi (`QTY_EXCEEDS_REMAINING`).
 2. 200 dona → **Saqlash va postlash**. Natija: IN-011 yaratiladi, PO-001 "To‘liq xarid qilingan" holatiga o‘tadi, qarz −4 240 USD bo‘ladi.

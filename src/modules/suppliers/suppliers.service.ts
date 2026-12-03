@@ -4,11 +4,14 @@ import { InjectKnex } from '../../database/database.module';
 import type { AuthUser } from '../../common/auth.constants';
 import { like, paginate, parseSort, scopeCompanies } from '../../common/utils/list';
 import { notFound } from '../../common/errors/business.exception';
-import { toNum } from '../../common/utils/money';
+import { D, toNum } from '../../common/utils/money';
+import { EXPENSE_PAID_SUBQUERY } from '../purchase-expenses/purchase-expenses.domain';
 import { assertActiveRef } from '../references/dictionaries';
 import { AuditService } from '../core/audit.service';
 import { LedgerService } from '../core/ledger.service';
-import { SupplierDto, SupplierListQuery } from './suppliers.dto';
+import { SupplierDto, SupplierKind, SupplierListQuery } from './suppliers.dto';
+
+const KIND_LABEL: Record<SupplierKind, string> = { GOODS: 'Ta’minotchi', SERVICE: 'Xarajat ta’minotchisi' };
 
 @Injectable()
 export class SuppliersService {
@@ -24,9 +27,9 @@ export class SuppliersService {
       .havingRaw(`sum(l.amount) ${sign} 0`);
   }
 
-  async list(user: AuthUser, f: SupplierListQuery) {
+  async list(user: AuthUser, f: SupplierListQuery, kind: SupplierKind) {
     const cos = scopeCompanies(user, f.companyId);
-    const base = this.db('suppliers as s').leftJoin('countries as co', 'co.code', 's.country_code');
+    const base = this.db('suppliers as s').leftJoin('countries as co', 'co.code', 's.country_code').where('s.kind', kind);
     if (f.q) base.where((w) => w.whereILike('s.name', like(f.q!)).orWhereILike('s.contact', like(f.q!)).orWhereILike('s.phone', like(f.q!)).orWhereILike('s.email', like(f.q!)).orWhereILike('co.name', like(f.q!)));
     if (f.country) base.where('s.country_code', f.country);
     if (f.active) base.where('s.active', f.active === '1');
@@ -48,15 +51,15 @@ export class SuppliersService {
   }
 
   /** Tanlash ro‘yxatlari uchun (faol ta’minotchilar). */
-  options() {
-    return this.db('suppliers').where({ active: true }).orderBy('name').select('id', 'name');
+  options(kind: SupplierKind) {
+    return this.db('suppliers').where({ active: true, kind }).orderBy('name').select('id', 'name');
   }
 
-  async get(user: AuthUser, id: string, companyId?: string) {
-    const s = await this.db('suppliers as s').leftJoin('countries as co', 'co.code', 's.country_code').where('s.id', id).first('s.*', 'co.name as country_name');
-    if (!s) throw notFound('Ta’minotchi');
+  async get(user: AuthUser, id: string, kind: SupplierKind, companyId?: string) {
+    const s = await this.db('suppliers as s').leftJoin('countries as co', 'co.code', 's.country_code').where({ 's.id': id, 's.kind': kind }).first('s.*', 'co.name as country_name');
+    if (!s) throw notFound(KIND_LABEL[kind]);
     const cos = scopeCompanies(user, companyId);
-    const [balances, orders, purchases, payments] = await Promise.all([
+    const [balances, orders, purchases, payments, expenses] = await Promise.all([
       this.ledger.balances([id], cos),
       this.db('purchase_orders').where({ supplier_id: id }).whereIn('company_id', cos).orderBy('date', 'desc').limit(20)
         .select('id', 'number', 'date', 'status', 'currency', 'total'),
@@ -64,27 +67,40 @@ export class SuppliersService {
         .select('id', 'number', 'date', 'status', 'currency', 'total'),
       this.db('cash_transactions').where({ supplier_id: id }).whereIn('company_id', cos).orderBy('date', 'desc').limit(20)
         .select('id', 'number', 'date', 'status', 'currency', 'amount', 'operation'),
+      this.db('purchase_expenses as e').join('purchases as p', 'p.id', 'e.purchase_id').join('purchase_expense_types as ty', 'ty.id', 'e.type_id')
+        .leftJoin(this.db.raw(`${EXPENSE_PAID_SUBQUERY} as x`), 'x.purchase_expense_id', 'e.id')
+        .where('e.supplier_id', id).whereIn('e.company_id', cos).orderBy([{ column: 'e.date', order: 'desc' }, { column: 'e.number', order: 'desc' }]).limit(50)
+        .select('e.id', 'e.number', 'e.date', 'e.status', 'e.currency', 'e.amount', 'e.comment', 'p.id as purchase_id', 'p.number as purchase_number',
+          'ty.name as type_name', this.db.raw('coalesce(x.paid, 0) as paid')),
     ]);
     const num = (r: any) => ({ ...r, total: r.total !== undefined ? toNum(r.total) : undefined, amount: r.amount !== undefined ? toNum(r.amount) : undefined });
-    return { ...this.map(s), balances, orders: orders.map(num), purchases: purchases.map(num), payments: payments.map(num), history: await this.audit.history('supplier', id) };
+    return {
+      ...this.map(s), balances, orders: orders.map(num), purchases: purchases.map(num), payments: payments.map(num),
+      expenses: expenses.map((e: any) => ({
+        id: e.id, number: e.number, date: e.date, status: e.status, currency: e.currency, comment: e.comment, typeName: e.type_name,
+        purchase: { id: e.purchase_id, number: e.purchase_number }, amount: toNum(e.amount), paid: toNum(e.paid),
+        outstanding: e.status === 'ACTIVE' ? toNum(D(e.amount).minus(e.paid)) : 0,
+      })),
+      history: await this.audit.history('supplier', id),
+    };
   }
 
-  async create(dto: SupplierDto, actor: AuthUser) {
+  async create(dto: SupplierDto, actor: AuthUser, kind: SupplierKind) {
     return this.db.transaction(async (trx) => {
       await assertActiveRef(trx, 'countries', 'code', dto.countryCode, 'Mamlakat', 'countryCode');
-      const [s] = await trx('suppliers').insert(this.row(dto)).returning('id');
-      await this.audit.log(trx, 'supplier', s.id, 'Ta’minotchi yaratildi', actor.id);
+      const [s] = await trx('suppliers').insert({ ...this.row(dto), kind }).returning('id');
+      await this.audit.log(trx, 'supplier', s.id, `${KIND_LABEL[kind]} yaratildi`, actor.id);
       return { id: s.id };
     });
   }
 
-  async update(id: string, dto: SupplierDto, actor: AuthUser) {
+  async update(id: string, dto: SupplierDto, actor: AuthUser, kind: SupplierKind) {
     return this.db.transaction(async (trx) => {
-      const cur = await trx('suppliers').where({ id }).first('country_code');
-      if (!cur) throw notFound('Ta’minotchi');
+      const cur = await trx('suppliers').where({ id, kind }).first('country_code');
+      if (!cur) throw notFound(KIND_LABEL[kind]);
       await assertActiveRef(trx, 'countries', 'code', dto.countryCode, 'Mamlakat', 'countryCode', cur.country_code);
       await trx('suppliers').where({ id }).update({ ...this.row(dto), updated_at: trx.fn.now() });
-      await this.audit.log(trx, 'supplier', id, dto.active ? 'Ta’minotchi tahrirlandi' : 'Ta’minotchi tahrirlandi (faolsiz)', actor.id);
+      await this.audit.log(trx, 'supplier', id, dto.active ? `${KIND_LABEL[kind]} tahrirlandi` : `${KIND_LABEL[kind]} tahrirlandi (faolsiz)`, actor.id);
       return { id };
     });
   }
@@ -95,6 +111,6 @@ export class SuppliersService {
   }
 
   private map(s: any) {
-    return { id: s.id, name: s.name, countryCode: s.country_code, country: s.country_name ?? '', contact: s.contact, phone: s.phone, email: s.email, address: s.address, comment: s.comment, active: s.active };
+    return { id: s.id, kind: s.kind as SupplierKind, name: s.name, countryCode: s.country_code, country: s.country_name ?? '', contact: s.contact, phone: s.phone, email: s.email, address: s.address, comment: s.comment, active: s.active };
   }
 }

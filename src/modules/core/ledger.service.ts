@@ -3,15 +3,17 @@ import { Knex } from 'knex';
 import { InjectKnex } from '../../database/database.module';
 import { dpOf, round, toNum } from '../../common/utils/money';
 
-export type LedgerEntryType = 'PURCHASE' | 'PURCHASE_REVERSAL' | 'PAYMENT' | 'PAYMENT_REVERSAL' | 'REFUND' | 'REFUND_REVERSAL';
+export type LedgerEntryType = 'PURCHASE' | 'PURCHASE_REVERSAL' | 'PAYMENT' | 'PAYMENT_REVERSAL' | 'REFUND' | 'REFUND_REVERSAL' | 'EXPENSE' | 'EXPENSE_REVERSAL';
 
 export const LEDGER_LABELS: Record<LedgerEntryType, string> = {
   PURCHASE: 'Xarid',
   PURCHASE_REVERSAL: 'Xarid storno',
   PAYMENT: 'Ta’minotchiga to‘lov',
   PAYMENT_REVERSAL: 'To‘lov storno',
-  REFUND: 'Ta’minotchidan qaytim',
-  REFUND_REVERSAL: 'Qaytim storno',
+  REFUND: 'Ta’minotchidan vozvrat',
+  REFUND_REVERSAL: 'Vozvrat storno',
+  EXPENSE: 'Xarid xarajati',
+  EXPENSE_REVERSAL: 'Xarajat storno',
 };
 
 export interface LedgerEntryInput {
@@ -20,7 +22,7 @@ export interface LedgerEntryInput {
   currency: string;
   date: string;
   entryType: LedgerEntryType;
-  docType: 'purchase' | 'cash';
+  docType: 'purchase' | 'cash' | 'expense';
   docId: string;
   docNumber: string;
   /** Ishorali: manfiy = qarzimiz oshdi, musbat = qarzimiz kamaydi / avans. */

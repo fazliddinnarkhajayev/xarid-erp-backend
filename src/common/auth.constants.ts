@@ -16,10 +16,16 @@ export const PERMISSION_GROUPS = [
     ['purchase_expenses.manage', 'Qo‘shish, tahrirlash, bekor qilish'], ['purchase_expenses.pay', 'Xarajatni to‘lash'],
   ] },
   { key: 'payments', label: 'Kassa', items: [
-    ['payments.read', 'Ko‘rish (bo‘lim)'], ['payments.create', 'Operatsiya yaratish'], ['payments.post', 'Postlash'], ['payments.cancel', 'Bekor qilish'],
+    ['payments.read', 'Ko‘rish (bo‘lim)'], ['payments.create', 'Kirim/chiqim: umumiy, ta’minotchi, mijoz'], ['payments.post', 'Postlash'], ['payments.cancel', 'Bekor qilish'],
   ] },
   { key: 'suppliers', label: 'Ta’minotchilar', items: [
     ['suppliers.read', 'Ko‘rish (bo‘lim)'], ['suppliers.manage', 'Qo‘shish va tahrirlash'],
+  ] },
+  { key: 'expense_suppliers', label: 'Xarajat ta’minotchilari', items: [
+    ['expense_suppliers.read', 'Ko‘rish (bo‘lim)'], ['expense_suppliers.manage', 'Qo‘shish va tahrirlash'],
+  ] },
+  { key: 'clients', label: 'Mijozlar', items: [
+    ['clients.read', 'Ko‘rish (bo‘lim)'], ['clients.manage', 'Qo‘shish va tahrirlash'],
   ] },
   { key: 'products', label: 'Mahsulotlar', items: [
     ['products.read', 'Ko‘rish (bo‘lim)'], ['products.manage', 'Qo‘shish va tahrirlash'],

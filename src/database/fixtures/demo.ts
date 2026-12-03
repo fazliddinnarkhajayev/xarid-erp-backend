@@ -4,16 +4,19 @@ import { D, docTotals, dpOf } from '../../common/utils/money';
 import { DEFAULT_COUNTRIES, DEFAULT_CURRENCIES, DEFAULT_EXPENSE_CATEGORIES, DEFAULT_PURCHASE_EXPENSE_TYPES, DEFAULT_ROLES, DEFAULT_UNITS, SYSTEM_EXPENSE_CATEGORIES } from '../reference-data';
 
 /**
- * Demo ma’lumotlar (prototip bilan bir xil): 2 kompaniya, 5 foydalanuvchi, 5 ta’minotchi,
- * 15 mahsulot, 13 buyurtma, 10 xarid, 13 kassa operatsiyasi va taqsimotlar.
- * Ledger yozuvlari servislar yozadigan qoidalar bo‘yicha hisoblanadi.
- * Barcha demo foydalanuvchilar paroli: demo1234
+ * Seed ma’lumotlari ikki qatlam:
+ *  - seedBase: ma’lumotnomalar (valyuta, birlik, mamlakat, moddalar, xarajat turlari), 2 kompaniya, rollar,
+ *    faqat administrator (admin / demo1234), ta’minotchilar, mahsulotlar, omborlar va kassalar.
+ *    `npm run seed` / `db:reset` shuni yuklaydi — hujjatlar yo‘q, toza boshlanadi.
+ *  - seedDemo: e2e testlar uchun to‘liq demo stsenariy: qo‘shimcha 4 foydalanuvchi, 13 buyurtma,
+ *    10 xarid, 13 kassa operatsiyasi va taqsimotlar (PO-001 stsenariysi). Ledger servislar qoidasi bo‘yicha.
  */
-export async function seed(knex: Knex): Promise<void> {
-  await knex.raw(`truncate table audit_logs, supplier_ledger_entries, payment_allocations, cash_transactions, purchase_lines, purchases,
+export async function seedBase(knex: Knex) {
+  await knex.raw(`truncate table audit_logs, purchase_expenses, supplier_ledger_entries, payment_allocations, cash_transactions, purchase_lines, purchases,
     purchase_order_lines, purchase_orders, document_counters, cash_accounts, warehouses, products, product_categories, suppliers, countries,
-    user_companies, users, role_permissions, roles, companies, units, expense_categories, purchase_expense_types, currencies
+    clients, user_companies, users, role_permissions, roles, companies, units, expense_categories, purchase_expense_types, currencies
     restart identity cascade`);
+
 
   await knex('currencies').insert(DEFAULT_CURRENCIES);
   await knex('units').insert(DEFAULT_UNITS);
@@ -38,20 +41,16 @@ export async function seed(knex: Knex): Promise<void> {
     if (r.permissions.length) await knex('role_permissions').insert(r.permissions.map((permission) => ({ role_id: row.id, permission })));
   }
 
+
   const hash = bcrypt.hashSync('demo1234', 8);
-  const users: [string, string, string, string[]][] = [
-    ['Aziz Karimov', 'admin', 'ADMIN', ['vero', 'gozo']],
-    ['Dilnoza Rahimova', 'dilnoza', 'PURCHASE_MANAGER', ['vero']],
-    ['Bekzod Tursunov', 'bekzod', 'CASHIER', ['vero', 'gozo']],
-    ['Malika Yusupova', 'malika', 'ACCOUNTANT', ['vero', 'gozo']],
-    ['Sardor Aliyev', 'sardor', 'VIEWER', ['gozo']],
-  ];
   const u: Record<string, string> = {};
-  for (const [name, login, roleKey, cos] of users) {
+  /** Foydalanuvchi qo‘shish (bazaviy seed’da faqat administrator). */
+  const addUser = async (name: string, login: string, roleKey: string, cos: string[]) => {
     const [r] = await knex('users').insert({ name, login, role_id: role[roleKey], password_hash: hash }).returning('id');
     u[name] = r.id;
     await knex('user_companies').insert(cos.map((c) => ({ user_id: r.id, company_id: co[c] })));
-  }
+  };
+  await addUser('Aziz Karimov', 'admin', 'ADMIN', ['vero', 'gozo']);
 
   const sup: Record<string, string> = {};
   const suppliers = [
@@ -65,6 +64,24 @@ export async function seed(knex: Knex): Promise<void> {
     const [r] = await knex('suppliers').insert({ name, country_code, contact, phone, email, address, comment }).returning('id');
     sup[k] = r.id;
   }
+
+  // Xarid xarajati ta’minotchilari (logistika, bojxona, ombor xizmati)
+  const serviceSuppliers = [
+    ['x1', 'TransLogistik MChJ', 'UZ', 'Sherzod Aliyev', '+998 90 311 22 33', 'info@translogistik.uz', 'Toshkent, Sergeli tumani', 'Konteyner va avto tashish'],
+    ['x2', 'Bojxona Broker Servis', 'UZ', 'Dilshod Rahimov', '+998 71 255 66 77', 'broker@bbs.uz', 'Toshkent, Chilonzor tumani', 'Bojxona rasmiylashtiruvi'],
+    ['x3', 'China Freight Co.', 'CN', 'Zhang Min', '+86 21 6888 1200', 'ops@chinafreight.cn', 'Shanghai, Yangshan porti', 'Dengiz fraxti'],
+  ];
+  for (const [k, name, country_code, contact, phone, email, address, comment] of serviceSuppliers) {
+    const [r] = await knex('suppliers').insert({ kind: 'SERVICE', name, country_code, contact, phone, email, address, comment }).returning('id');
+    sup[k] = r.id;
+  }
+
+  // Mijozlar (kassa: "Mijozdan to‘lov")
+  await knex('clients').insert([
+    { name: 'Qurilish Market MChJ', contact: 'Rustam Qodirov', phone: '+998 90 123 45 67', address: 'Toshkent, Olmazor tumani', comment: 'Ulgurji xaridor' },
+    { name: 'Uy-Joy Servis', contact: 'Nodira Ismoilova', phone: '+998 93 555 11 22', address: 'Samarqand sh.' },
+    { name: 'Asaka Remont', contact: 'Javlon Saidov', phone: '+998 97 700 80 90', address: 'Andijon, Asaka' },
+  ]);
 
   const products: [string, string, string, string, string, number, string][] = [
     ['p1', 'Elektr drel', 'VT-DR-750', 'Elektr asboblar', 'pcs', 5, 'USD'],
@@ -113,6 +130,23 @@ export async function seed(knex: Knex): Promise<void> {
     const [r] = await knex('cash_accounts').insert({ company_id: co[c], name, currency }).returning('id');
     acc[k] = { id: r.id, company: co[c], currency };
   }
+
+  return { knex, co, role, u, sup, prod, wh, acc, expCat, addUser };
+}
+
+type BaseCtx = Awaited<ReturnType<typeof seedBase>>;
+
+/** Bazaviy seed + demo hujjatlar (faqat testlar va lokal namoyish uchun). */
+export async function seedDemo(knex: Knex) {
+  const { co, sup, prod, wh, acc, expCat, u, addUser }: BaseCtx = await seedBase(knex);
+  // Demo foydalanuvchilar (har bir boshlang‘ich rol uchun bittadan)
+  const users: [string, string, string, string[]][] = [
+    ['Dilnoza Rahimova', 'dilnoza', 'PURCHASE_MANAGER', ['vero']],
+    ['Bekzod Tursunov', 'bekzod', 'CASHIER', ['vero', 'gozo']],
+    ['Malika Yusupova', 'malika', 'ACCOUNTANT', ['vero', 'gozo']],
+    ['Sardor Aliyev', 'sardor', 'VIEWER', ['gozo']],
+  ];
+  for (const [name, login, roleKey, cos] of users) await addUser(name, login, roleKey, cos);
 
   const audit = (entity: string, entityId: string, action: string, at: string, actor: string, note = '') =>
     knex('audit_logs').insert({ entity, entity_id: entityId, action, actor_id: u[actor], note, created_at: at });
@@ -253,6 +287,7 @@ export async function seed(knex: Knex): Promise<void> {
   await A('KS-006', 'IN-004', 4000000, '2026-10-27');
   await A('KS-008', 'IN-006', 46800, '2026-10-24');
   await A('KS-013', 'IN-005', 20000, '2026-11-10');
+
 
   await knex('document_counters').insert([{ prefix: 'PO', value: 13 }, { prefix: 'IN', value: 10 }, { prefix: 'KS', value: 13 }]);
 }

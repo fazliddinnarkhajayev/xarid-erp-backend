@@ -101,6 +101,7 @@ export class CashService {
     const rows = await this.db('purchase_expenses as e')
       .join('purchases as p', 'p.id', 'e.purchase_id')
       .join('suppliers as s', 's.id', 'p.supplier_id')
+      .leftJoin('suppliers as es', 'es.id', 'e.supplier_id')
       .join('purchase_expense_types as ty', 'ty.id', 'e.type_id')
       .leftJoin(this.db.raw(`${EXPENSE_PAID_SUBQUERY} as x`), 'x.purchase_expense_id', 'e.id')
       .where({ 'e.company_id': a.company_id, 'e.currency': a.currency, 'e.status': 'ACTIVE' })
@@ -110,10 +111,11 @@ export class CashService {
       })
       .orderBy([{ column: 'e.date', order: 'desc' }, { column: 'e.number', order: 'desc' }])
       .select('e.id', 'e.number', 'e.date', 'e.amount', 'e.currency', 'e.comment', 'p.id as purchase_id', 'p.number as purchase_number',
-        's.name as supplier_name', 'ty.id as type_id', 'ty.name as type_name', this.db.raw('coalesce(x.paid, 0) as paid'));
+        's.name as supplier_name', 'e.supplier_id as expense_supplier_id', 'es.name as expense_supplier_name', 'ty.id as type_id', 'ty.name as type_name', this.db.raw('coalesce(x.paid, 0) as paid'));
     return rows.map((r: any) => ({
       id: r.id, number: r.number, date: r.date, currency: r.currency, comment: r.comment,
       purchase: { id: r.purchase_id, number: r.purchase_number, supplierName: r.supplier_name }, type: { id: r.type_id, name: r.type_name },
+      supplier: r.expense_supplier_id ? { id: r.expense_supplier_id, name: r.expense_supplier_name } : null,
       amount: toNum(r.amount), paid: toNum(r.paid), outstanding: toNum(D(r.amount).minus(r.paid)),
     }));
   }
@@ -125,6 +127,7 @@ export class CashService {
       .join('cash_accounts as a', 'a.id', 't.account_id')
       .join('companies as c', 'c.id', 't.company_id')
       .leftJoin('suppliers as s', 's.id', 't.supplier_id')
+      .leftJoin('clients as cl', 'cl.id', 't.client_id')
       .leftJoin('expense_categories as ec', 'ec.id', 't.expense_category_id')
       .leftJoin('purchases as pu', 'pu.id', 't.purchase_id')
       .leftJoin('purchase_expense_types as pet', 'pet.id', 't.purchase_expense_type_id')
@@ -132,11 +135,12 @@ export class CashService {
       .whereIn('t.company_id', cos);
     if (f.q) {
       const q = like(f.q);
-      base.where((w) => w.whereILike('t.number', q).orWhereILike('s.name', q).orWhereILike('t.comment', q).orWhereILike('ec.name', q).orWhereILike('pu.number', q).orWhereILike('pet.name', q).orWhereILike('pe.number', q));
+      base.where((w) => w.whereILike('t.number', q).orWhereILike('s.name', q).orWhereILike('cl.name', q).orWhereILike('t.comment', q).orWhereILike('ec.name', q).orWhereILike('pu.number', q).orWhereILike('pet.name', q).orWhereILike('pe.number', q));
     }
     if (f.operation) base.where('t.operation', f.operation);
     if (f.status) base.where('t.status', f.status);
     if (f.supplierId) base.where('t.supplier_id', f.supplierId);
+    if (f.clientId) base.where('t.client_id', f.clientId);
     if (f.expenseCategoryId) base.where('t.expense_category_id', f.expenseCategoryId);
     if (f.purchaseExpenseTypeId) base.where('t.purchase_expense_type_id', f.purchaseExpenseTypeId);
     if (f.from) base.where('t.date', '>=', f.from);
@@ -147,7 +151,7 @@ export class CashService {
     const statusRank = `case t.status when 'DRAFT' then 0 when 'POSTED' then 1 else 2 end`;
     const [col, dir] = parseSort(f.sort, { number: 't.number', date: 't.date', amount: signed, status: statusRank }, 'date:desc');
     base
-      .select('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
+      .select('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 's.kind as supplier_kind', 'cl.name as client_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
         this.db.raw('coalesce(x.allocated, 0) as allocated'))
       .orderByRaw(`${col} ${dir}, t.number desc`);
     const [{ items, total }, [stats]] = await Promise.all([paginate<any>(base, f.page, f.size), statsQ]);
@@ -160,13 +164,14 @@ export class CashService {
       .join('cash_accounts as a', 'a.id', 't.account_id')
       .join('companies as c', 'c.id', 't.company_id')
       .leftJoin('suppliers as s', 's.id', 't.supplier_id')
+      .leftJoin('clients as cl', 'cl.id', 't.client_id')
       .leftJoin('users as u', 'u.id', 't.created_by')
       .leftJoin('expense_categories as ec', 'ec.id', 't.expense_category_id')
       .leftJoin('purchases as pu', 'pu.id', 't.purchase_id')
       .leftJoin('purchase_expense_types as pet', 'pet.id', 't.purchase_expense_type_id')
       .leftJoin('purchase_expenses as pe', 'pe.id', 't.purchase_expense_id')
       .where('t.id', id)
-      .first('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 'u.name as created_by_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
+      .first('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 's.kind as supplier_kind', 'cl.name as client_name', 'u.name as created_by_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
         this.db.raw('coalesce(x.allocated, 0) as allocated'));
     if (!t) throw notFound('Kassa operatsiyasi');
     assertCompany(user, t.company_id);
@@ -200,17 +205,17 @@ export class CashService {
   }
 
   /** Mavjud operatsiya turi (ruxsat tekshiruvi uchun). */
-  async operationOf(id: string): Promise<string> {
-    const r = await this.db('cash_transactions').where({ id }).first('operation');
+  async operationOf(id: string): Promise<{ operation: string; purchaseId: string | null }> {
+    const r = await this.db('cash_transactions').where({ id }).first('operation', 'purchase_id');
     if (!r) throw notFound('Kassa operatsiyasi');
-    return r.operation;
+    return { operation: r.operation, purchaseId: r.purchase_id };
   }
 
   async update(id: string, dto: CashDto, user: AuthUser) {
     return this.db.transaction(async (trx) => {
       const cur = await this.lock(trx, id, user);
       if (cur.status !== 'DRAFT') throw conflict('INVALID_STATUS', 'Faqat qoralama operatsiya tahrirlanadi.');
-      const { account, row } = await this.prepare(trx, dto, user);
+      const { account, row } = await this.prepare(trx, dto, user, cur);
       await assertActiveRef(trx, 'expense_categories', 'id', row.expense_category_id, 'Xarajat moddasi', 'expenseCategoryId', cur.expense_category_id);
       const [t] = await trx('cash_transactions').where({ id }).update({ ...row, company_id: account.company_id, currency: account.currency, updated_at: trx.fn.now() }).returning('*');
       await this.audit.log(trx, 'cash', id, 'Tahrirlandi', user.id);
@@ -258,6 +263,13 @@ export class CashService {
       const outstanding = D(e.amount).minus(s ?? 0);
       if (D(t.amount).gt(outstanding)) throw invalid('EXCEEDS_EXPENSE', `${e.number}: to‘lanmagan qoldiq ${fmtMoney(outstanding, e.currency)}.`, 'amount');
       await this.audit.log(trx, 'purchase', t.purchase_id, `Xarajat to‘landi: ${e.number} ← ${t.number}`, user.id, fmtMoney(t.amount, t.currency));
+      // Xarajat ta’minotchisiga qarzimiz kamayadi
+      if (t.supplier_id) {
+        await this.ledger.record(trx, {
+          companyId: t.company_id, supplierId: t.supplier_id, currency: t.currency, date: t.date,
+          entryType: 'PAYMENT', docType: 'cash', docId: t.id, docNumber: t.number, amount: D(t.amount).toString(),
+        });
+      }
     }
     await this.audit.log(trx, 'cash', t.id, 'Postlandi', user.id, `${OPERATIONS[t.operation as keyof typeof OPERATIONS].label}: ${fmtMoney(t.amount, t.currency)}`);
   }
@@ -285,8 +297,8 @@ export class CashService {
         }
       }
       await trx('cash_transactions').where({ id }).update({ status: 'CANCELLED', cancelled_at: trx.fn.now(), cancelled_by: user.id, cancel_reason: reason, updated_at: trx.fn.now() });
-      if (wasPosted && isSupplierOp(t.operation)) {
-        const payment = t.operation === 'SUPPLIER_PAYMENT';
+      if (wasPosted && (isSupplierOp(t.operation) || (t.operation === 'PURCHASE_EXPENSE' && t.supplier_id))) {
+        const payment = t.operation !== 'SUPPLIER_REFUND';
         await this.ledger.record(trx, {
           companyId: t.company_id, supplierId: t.supplier_id, currency: t.currency, date: today(),
           entryType: payment ? 'PAYMENT_REVERSAL' : 'REFUND_REVERSAL', docType: 'cash', docId: t.id, docNumber: t.number,
@@ -306,7 +318,7 @@ export class CashService {
     return t;
   }
 
-  private async prepare(trx: Knex.Transaction, dto: CashDto, user: AuthUser) {
+  private async prepare(trx: Knex.Transaction, dto: CashDto, user: AuthUser, cur?: { supplier_id: string | null; client_id: string | null }) {
     const account = await trx('cash_accounts').where({ id: dto.accountId }).first();
     if (!account) throw invalid('VALIDATION', 'Kassa topilmadi.', 'accountId');
     assertCompany(user, account.company_id);
@@ -315,7 +327,7 @@ export class CashService {
     if (amount.lte(0)) throw invalid('VALIDATION', 'Summa 0 dan katta bo‘lsin.', 'amount');
     const base = {
       account_id: account.id, date: dto.date, operation: dto.operation, direction: OPERATIONS[dto.operation].direction,
-      amount: amount.toString(), comment: dto.comment,
+      amount: amount.toString(), comment: dto.comment, client_id: null as string | null,
     };
 
     if (dto.operation === 'PURCHASE_EXPENSE') {
@@ -332,7 +344,7 @@ export class CashService {
       const cat = await this.systemCategory(trx, EXPENSE_CODES.PURCHASE_EXPENSE);
       return {
         account,
-        row: { ...base, supplier_id: null, purchase_id: e.purchase_id, purchase_expense_type_id: e.type_id, purchase_expense_id: e.id, expense_category_id: cat },
+        row: { ...base, supplier_id: e.supplier_id ?? null, purchase_id: e.purchase_id, purchase_expense_type_id: e.type_id, purchase_expense_id: e.id, expense_category_id: cat },
       };
     }
 
@@ -351,10 +363,22 @@ export class CashService {
       return { account, row: { ...base, supplier_id: p.supplier_id, purchase_id: p.id, expense_category_id: cat, purchase_expense_type_id: null, purchase_expense_id: null } };
     }
 
+    if (dto.operation === 'SUPPLIER_PAYMENT' || dto.operation === 'SUPPLIER_REFUND') {
+      // Xaridga bog‘lanmagan: ta’minotchiga to‘lov (qarz kamayadi) yoki ta’minotchidan vozvrat (kirim)
+      await assertActiveRef(trx, 'suppliers', 'id', dto.supplierId, 'Ta’minotchi', 'supplierId', cur?.supplier_id);
+      const cat = dto.operation === 'SUPPLIER_PAYMENT' ? await this.systemCategory(trx, EXPENSE_CODES.SUPPLIER) : null;
+      return { account, row: { ...base, supplier_id: dto.supplierId!, purchase_id: null, purchase_expense_type_id: null, purchase_expense_id: null, expense_category_id: cat } };
+    }
+
+    if (dto.operation === 'CLIENT_PAYMENT') {
+      await assertActiveRef(trx, 'clients', 'id', dto.clientId, 'Mijoz', 'clientId', cur?.client_id);
+      return { account, row: { ...base, client_id: dto.clientId!, supplier_id: null, purchase_id: null, purchase_expense_type_id: null, purchase_expense_id: null, expense_category_id: null } };
+    }
+
     if (dto.operation === 'GENERAL_EXPENSE') {
       const c = await trx('expense_categories').where({ id: dto.expenseCategoryId }).first('system', 'name', 'code');
       if (c?.system) {
-        const what = c.code === EXPENSE_CODES.PURCHASE_EXPENSE ? 'xarid xarajatini' : 'xaridni';
+        const what = c.code === EXPENSE_CODES.PURCHASE_EXPENSE ? 'xarid xarajatini' : c.code === EXPENSE_CODES.SUPPLIER ? 'ta’minotchini' : 'xaridni';
         throw invalid('PURCHASE_REQUIRED', `“${c.name}” moddasida ${what} tanlang.`, 'expenseCategoryId');
       }
     }
@@ -392,7 +416,8 @@ export class CashService {
       currency: t.currency, amount: toNum(t.amount),
       account: { id: t.account_id, name: t.account_name },
       company: { id: t.company_id, name: t.company_name, code: t.company_code },
-      supplier: t.supplier_id ? { id: t.supplier_id, name: t.supplier_name } : null,
+      supplier: t.supplier_id ? { id: t.supplier_id, name: t.supplier_name, kind: t.supplier_kind } : null,
+      client: t.client_id ? { id: t.client_id, name: t.client_name } : null,
       purchase: t.purchase_id ? { id: t.purchase_id, number: t.purchase_number } : null,
       purchaseExpense: t.purchase_expense_id ? { id: t.purchase_expense_id, number: t.pe_number } : null,
       purchaseExpenseType: t.purchase_expense_type_id ? { id: t.purchase_expense_type_id, code: t.pet_code, name: t.pet_name } : null,

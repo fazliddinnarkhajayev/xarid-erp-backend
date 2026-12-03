@@ -3,7 +3,7 @@ import { Knex } from 'knex';
 import { InjectKnex } from '../../database/database.module';
 
 export type AuditEntity = 'order' | 'purchase' | 'cash' | 'supplier' | 'product' | 'user' | 'company'
-  | 'currency' | 'unit' | 'country' | 'product_category' | 'expense_category' | 'purchase_expense_type' | 'role';
+  | 'currency' | 'unit' | 'country' | 'product_category' | 'expense_category' | 'purchase_expense_type' | 'role' | 'client';
 
 @Injectable()
 export class AuditService {

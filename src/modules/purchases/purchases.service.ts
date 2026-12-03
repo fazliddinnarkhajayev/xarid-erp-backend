@@ -100,11 +100,12 @@ export class PurchasesService {
     ]);
     const expenses = await this.db('purchase_expenses as e')
       .join('purchase_expense_types as ty', 'ty.id', 'e.type_id')
+      .leftJoin('suppliers as es', 'es.id', 'e.supplier_id')
       .leftJoin('users as u', 'u.id', 'e.created_by')
       .leftJoin(this.db.raw(`${EXPENSE_PAID_SUBQUERY} as x`), 'x.purchase_expense_id', 'e.id')
       .where('e.purchase_id', id)
       .orderBy([{ column: 'e.date' }, { column: 'e.number' }])
-      .select('e.*', 'ty.code as type_code', 'ty.name as type_name', 'u.name as created_by_name', this.db.raw('coalesce(x.paid, 0) as paid'));
+      .select('e.*', 'ty.code as type_code', 'ty.name as type_name', 'es.name as supplier_name', 'u.name as created_by_name', this.db.raw('coalesce(x.paid, 0) as paid'));
     const payments = expenses.length
       ? await this.db('cash_transactions as t').join('cash_accounts as ca', 'ca.id', 't.account_id')
         .whereIn('t.purchase_expense_id', expenses.map((e) => e.id)).orderBy('t.created_at')
@@ -144,6 +145,7 @@ export class PurchasesService {
       expenses: expenses.map((e) => ({
         id: e.id, number: e.number, date: e.date, status: e.status, amount: toNum(e.amount), currency: e.currency, comment: e.comment,
         type: { id: e.type_id, code: e.type_code, name: e.type_name }, createdByName: e.created_by_name,
+        supplier: e.supplier_id ? { id: e.supplier_id, name: e.supplier_name } : null,
         paid: toNum(e.paid), outstanding: e.status === 'ACTIVE' ? toNum(D(e.amount).minus(e.paid)) : 0,
         payStatus: e.status === 'ACTIVE' ? expensePayStatus(e.amount, e.paid) : null, cancelReason: e.cancel_reason,
         payments: payments.filter((p) => p.purchase_expense_id === e.id)
@@ -176,13 +178,25 @@ export class PurchasesService {
     });
   }
 
+  /**
+   * To‘liq tahrirlash — istalgan holatda. Postlangan xaridda ledger yozuvi (PURCHASE) yangi summa/ta’minotchi/sana bilan
+   * qayta yoziladi; bekor qilingan (postlangan) xaridda PURCHASE va PURCHASE_REVERSAL birga — balans o‘zgarmaydi.
+   * Yaxlitlik cheklovlari: buyurtma almashtirilmaydi; to‘lov taqsimoti bo‘lsa ta’minotchi/valyuta/kompaniya o‘zgarmaydi
+   * va summa to‘langandan kam bo‘lmaydi; xarajati bo‘lsa kompaniya o‘zgarmaydi; buyurtma qoldig‘idan oshmaydi.
+   */
   async update(id: string, dto: PurchaseDto, user: AuthUser) {
     return this.db.transaction(async (trx) => {
       const p = await this.lock(trx, id, user);
-      if (p.status !== 'DRAFT') throw conflict('INVALID_STATUS', 'Faqat qoralama xarid tahrirlanadi.');
       if ((dto.orderId ?? null) !== p.order_id) throw invalid('ORDER_LOCKED', 'Xarid buyurtmasini o‘zgartirib bo‘lmaydi.', 'orderId');
-      const head = await this.resolveHead(trx, dto, user);
-      const { lines, totals } = await this.prepare(trx, dto, head);
+      const head = await this.resolveHead(trx, dto, user, p);
+      const [{ paid }] = await trx('payment_allocations').where({ purchase_id: id }).whereNull('reversed_at').sum({ paid: 'amount' });
+      const paidD = D(paid ?? 0);
+      const hasExpenses = !!(await trx('purchase_expenses').where({ purchase_id: id }).first('id'));
+      if (paidD.gt(0) && head.supplierId !== p.supplier_id) throw invalid('SUPPLIER_LOCKED', 'Xaridga to‘lov bor — ta’minotchi o‘zgarmaydi. Avval to‘lovni kassada bekor qiling.', 'supplierId');
+      if (paidD.gt(0) && head.currency !== p.currency) throw invalid('CURRENCY_LOCKED', 'Xaridga to‘lov bor — valyuta o‘zgarmaydi.', 'currency');
+      if ((paidD.gt(0) || hasExpenses) && head.companyId !== p.company_id) throw invalid('COMPANY_LOCKED', 'Xaridga to‘lov yoki xarajat bor — kompaniya o‘zgarmaydi.', 'companyId');
+      const { lines, totals } = await this.prepare(trx, dto, head, p);
+      if (totals.total.lt(paidD)) throw invalid('BELOW_PAID', `Summa to‘langandan (${fmtMoney(paidD, head.currency)}) kam bo‘lmasin.`, 'lines');
       await trx('purchase_lines').where({ purchase_id: id }).delete();
       await trx('purchase_lines').insert(lines.map((l) => ({ ...l, purchase_id: id })));
       await trx('purchases').where({ id }).update({
@@ -190,7 +204,19 @@ export class PurchasesService {
         warehouse_id: dto.warehouseId, date: dto.date, transport_no: dto.transportNo,
         overall_discount: dto.overallDiscount, total: totals.total.toString(), comment: dto.comment, updated_at: trx.fn.now(),
       });
-      await this.audit.log(trx, 'purchase', id, 'Tahrirlandi', user.id, `Summa ${fmtMoney(totals.total, head.currency)}`);
+      if (p.posted_at) {
+        // Ta’minotchi qarzi yangi holatga moslanadi (bekor qilinganda storno ham — balans 0 bo‘lib qoladi)
+        const set = { company_id: head.companyId, supplier_id: head.supplierId, currency: head.currency };
+        await trx('supplier_ledger_entries').where({ doc_type: 'purchase', doc_id: id, entry_type: 'PURCHASE' })
+          .update({ ...set, date: dto.date, amount: totals.total.negated().toString() });
+        await trx('supplier_ledger_entries').where({ doc_type: 'purchase', doc_id: id, entry_type: 'PURCHASE_REVERSAL' })
+          .update({ ...set, amount: totals.total.toString() });
+      }
+      const was = D(p.total);
+      const note = [`Summa ${fmtMoney(totals.total, head.currency)}`, !was.eq(totals.total) ? `avval ${fmtMoney(was, p.currency)}` : '',
+        p.status === 'POSTED' ? 'ta’minotchi qarzi moslandi' : ''].filter(Boolean).join(' · ');
+      await this.audit.log(trx, 'purchase', id, p.status === 'DRAFT' ? 'Tahrirlandi' : `Tahrirlandi (${p.status === 'POSTED' ? 'postlangan' : 'bekor qilingan'})`, user.id, note);
+      if (p.order_id && p.status === 'POSTED') await this.audit.log(trx, 'order', p.order_id, `${p.number} xaridi tahrirlandi`, user.id);
       return { id };
     });
   }
@@ -258,26 +284,28 @@ export class PurchasesService {
   }
 
   /** Xarid "sarlavhasi": buyurtmadan (kompaniya/ta’minotchi/valyuta) yoki buyurtmasiz xarid uchun dto’dan. */
-  private async resolveHead(trx: Knex.Transaction, dto: PurchaseDto, user: AuthUser): Promise<Head> {
+  private async resolveHead(trx: Knex.Transaction, dto: PurchaseDto, user: AuthUser, cur?: any): Promise<Head> {
     if (dto.orderId) {
       const order = await trx('purchase_orders').where({ id: dto.orderId }).first();
       if (!order) throw invalid('VALIDATION', 'Buyurtma topilmadi.', 'orderId');
       assertCompany(user, order.company_id);
-      if (order.status !== 'CONFIRMED') throw conflict('ORDER_NOT_CONFIRMED', 'Xarid faqat tasdiqlangan buyurtma asosida yaratiladi.', 'orderId');
+      // Mavjud xaridni tahrirlashda buyurtma holati tekshirilmaydi
+      if (!cur && order.status !== 'CONFIRMED') throw conflict('ORDER_NOT_CONFIRMED', 'Xarid faqat tasdiqlangan buyurtma asosida yaratiladi.', 'orderId');
       return { orderId: order.id, orderDate: order.date, companyId: order.company_id, supplierId: order.supplier_id, currency: order.currency };
     }
     assertCompany(user, dto.companyId!);
     const supplier = await trx('suppliers').where({ id: dto.supplierId }).first();
     if (!supplier) throw invalid('VALIDATION', 'Ta’minotchi topilmadi.', 'supplierId');
-    if (!supplier.active) throw invalid('SUPPLIER_INACTIVE', 'Ta’minotchi faolsiz.', 'supplierId');
+    if (supplier.kind !== 'GOODS') throw invalid('SUPPLIER_KIND', 'Bu xarajat ta’minotchisi — xarid tovar ta’minotchisiga qilinadi.', 'supplierId');
+    if (!supplier.active && supplier.id !== cur?.supplier_id) throw invalid('SUPPLIER_INACTIVE', 'Ta’minotchi faolsiz.', 'supplierId');
     return { orderId: null, orderDate: null, companyId: dto.companyId!, supplierId: dto.supplierId!, currency: dto.currency! };
   }
 
-  private async prepare(trx: Knex.Transaction, dto: PurchaseDto, head: Head) {
+  private async prepare(trx: Knex.Transaction, dto: PurchaseDto, head: Head, cur?: any) {
     if (head.orderDate && dto.date < head.orderDate) throw invalid('DATE_BEFORE_ORDER', 'Xarid sanasi buyurtma sanasidan oldin bo‘lmasin.', 'date');
     const wh = await trx('warehouses').where({ id: dto.warehouseId }).first();
     if (!wh || wh.company_id !== head.companyId) throw invalid('WAREHOUSE_SCOPE', 'Ombor shu kompaniyaga tegishli emas.', 'warehouseId');
-    if (!wh.active) throw invalid('WAREHOUSE_INACTIVE', 'Ombor faolsiz.', 'warehouseId');
+    if (!wh.active && wh.id !== cur?.warehouse_id) throw invalid('WAREHOUSE_INACTIVE', 'Ombor faolsiz.', 'warehouseId');
     const filled = dto.lines.filter((l) => l.qty > 0);
     if (!filled.length) throw invalid('NO_LINES', 'Kamida bitta qatorda miqdor 0 dan katta bo‘lsin.', 'lines');
     const dp = dpOf(head.currency);
@@ -285,8 +313,9 @@ export class PurchasesService {
 
     if (head.orderId) {
       if (new Set(filled.map((l) => l.orderLineId)).size !== filled.length) throw invalid('VALIDATION', 'Bir buyurtma qatori ikki marta kiritilgan.', 'lines');
-      const stats = await this.orders.lineStats(trx, head.orderId);
-      assertWithinRemaining(filled.map((l) => ({ orderLineId: l.orderLineId!, qty: l.qty })), stats);
+      const stats = await this.orders.lineStats(trx, head.orderId, !!cur, cur?.id);
+      // Bekor qilingan xarid qoldiqqa ta’sir qilmaydi
+      if (cur?.status !== 'CANCELLED') assertWithinRemaining(filled.map((l) => ({ orderLineId: l.orderLineId!, qty: l.qty })), stats);
       lines = filled.map((l) => {
         const st = stats.find((s) => s.id === l.orderLineId)!;
         assertQty(l.qty, st.unit, st.name, 'lines');

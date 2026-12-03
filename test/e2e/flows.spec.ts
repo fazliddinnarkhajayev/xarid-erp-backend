@@ -4,11 +4,12 @@ import { Test } from '@nestjs/testing';
 import knexLib, { Knex } from 'knex';
 import request from 'supertest';
 
-// Test bazasi: DB_NAME_TEST (default: <DB_NAME>_test). Har ishga tushishda qayta migratsiya + demo seed.
+// Test bazasi: DB_NAME_TEST (default: <DB_NAME>_test). Har ishga tushishda qayta migratsiya + demo ma’lumotlar (fixtures/demo).
 process.env.DB_NAME = process.env.DB_NAME_TEST || `${process.env.DB_NAME || 'xarid_erp'}_test`;
 process.env.JWT_SECRET = 'test-secret';
 
 import { buildKnexConfig } from '../../src/database/knex.config';
+import { seedDemo } from '../../src/database/fixtures/demo';
 import { AppModule } from '../../src/app.module';
 import { configureApp } from '../../src/main';
 
@@ -41,7 +42,7 @@ beforeAll(async () => {
   db = knexLib(buildKnexConfig(process.env));
   await db.raw('drop schema public cascade; create schema public'); // rollback emas: down-migratsiyalar ma’lumotni himoya qiladi
   await db.migrate.latest();
-  await db.seed.run();
+  await seedDemo(db); // bazaviy seed + demo hujjatlar (PO-001 stsenariysi)
   const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
   app = mod.createNestApplication();
   await configureApp(app);
@@ -148,11 +149,11 @@ describe('demo stsenariy: PO-001 (1000 dona drel)', () => {
     expect(await balance(vt, s1, 'USD')).toBe(-4240);
   });
 
-  it('to‘lov faqat xaridga bog‘lanadi (avans yo‘q): xaridsiz va qoldiqdan ortiq to‘lov rad etiladi', async () => {
+  it('ta’minotchiga to‘lov: xarid ham, ta’minotchi ham bo‘lmasa va qoldiqdan ortiq bo‘lsa rad etiladi', async () => {
     const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
-    const noPurchase = await api('bekzod').post('/cash/transactions', { accountId: usd, date: '2026-11-30', operation: 'SUPPLIER_PAYMENT', amount: 100, supplierId: s1, post: true });
-    expect(noPurchase.status).toBe(422);
-    expect(JSON.stringify(noPurchase.body)).toContain('purchaseId');
+    const nobody = await api('bekzod').post('/cash/transactions', { accountId: usd, date: '2026-11-30', operation: 'SUPPLIER_PAYMENT', amount: 100, post: true });
+    expect(nobody.status).toBe(422);
+    expect(JSON.stringify(nobody.body)).toContain('supplierId');
     const over = await api('bekzod').post('/cash/transactions', { accountId: usd, date: '2026-11-30', operation: 'SUPPLIER_PAYMENT', purchaseId: newPurchase, amount: 1000.01, post: true });
     expect(over.body.error.code).toBe('EXCEEDS_PURCHASE');
     expect((await request(app.getHttpServer()).get('/api/allocations/advances').set('Authorization', `Bearer ${tokens.bekzod}`)).status).toBe(404);
@@ -280,25 +281,30 @@ describe('xarid xarajatlari', () => {
     const uzs = (await db('cash_accounts').where({ name: 'Kassa UZS' }).first('id')).id;
     const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
     const transport = (await db('purchase_expense_types').where({ code: 'TRANSPORT' }).first('id')).id;
+    const x1 = await supplierId('TransLogistik MChJ');
     const cashBal = async (acc: string) => (await api().get('/cash/accounts')).body.find((a: any) => a.id === acc).balance as number;
     const c = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: s2, currency: 'USD', warehouseId: wh, date: '2026-11-30', lines: [{ productId: p1, qty: 1, price: 50 }] });
     const pid = c.body.id as string;
 
     // 1) majburiyat: qoralama xaridga ham; kassa qoldig‘i o‘zgarmaydi
     const uzsBefore = await cashBal(uzs);
-    expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.field).toBe('typeId');
-    const e = await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 150000, comment: 'Yuk mashinasi' });
+    expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { supplierId: x1, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.field).toBe('typeId');
+    expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.field).toBe('supplierId');
+    expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: s2, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.code).toBe('SUPPLIER_KIND');
+    const x1Before = await balance(vt, x1, 'UZS');
+    const e = await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: x1, date: '2026-11-30', currency: 'UZS', amount: 150000, comment: 'Yuk mashinasi' });
     expect(e.status).toBe(201);
     expect(e.body.number).toMatch(/^XR-\d{3}$/);
     expect(await cashBal(uzs)).toBe(uzsBefore);
+    expect(await balance(vt, x1, 'UZS')).toBe(x1Before - 150000); // xarajat ta’minotchisiga qarzimiz
     let d = (await api().get(`/purchases/${pid}`)).body;
-    expect(d.expenses[0]).toMatchObject({ number: e.body.number, status: 'ACTIVE', amount: 150000, paid: 0, outstanding: 150000, payStatus: 'UNPAID', payments: [], type: { code: 'TRANSPORT' } });
+    expect(d.expenses[0]).toMatchObject({ number: e.body.number, status: 'ACTIVE', amount: 150000, paid: 0, outstanding: 150000, payStatus: 'UNPAID', payments: [], type: { code: 'TRANSPORT' }, supplier: { id: x1 } });
     expect(d.expenseTotals).toEqual([{ currency: 'UZS', amount: 150000, paid: 0, outstanding: 150000 }]);
     expect(d.openExpenses).toBe(1);
     expect((await api().get('/purchases?size=100')).body.items.find((x: any) => x.id === pid).openExpenses).toBe(1);
 
     // 2) kassada to‘lanadiganlar ro‘yxati: shu kompaniya + valyuta
-    expect((await api('bekzod').get(`/cash/payable-expenses?accountId=${uzs}`)).body.find((x: any) => x.id === e.body.id)).toMatchObject({ outstanding: 150000, purchase: { id: pid } });
+    expect((await api('bekzod').get(`/cash/payable-expenses?accountId=${uzs}`)).body.find((x: any) => x.id === e.body.id)).toMatchObject({ outstanding: 150000, purchase: { id: pid }, supplier: { id: x1 } });
     expect((await api('bekzod').get(`/cash/payable-expenses?accountId=${usd}`)).body.some((x: any) => x.id === e.body.id)).toBe(false);
 
     // 3) tizim moddasini oddiy chiqimda ishlatib bo‘lmaydi
@@ -313,23 +319,32 @@ describe('xarid xarajatlari', () => {
     const p1r = await api('admin').post('/cash/transactions', { ...pay, accountId: uzs, amount: 100000, post: true });
     expect(p1r.status).toBe(201);
     const t = (await api().get(`/cash/transactions/${p1r.body.id}`)).body;
-    expect(t).toMatchObject({ operation: 'PURCHASE_EXPENSE', supplier: null, purchase: { id: pid }, purchaseExpense: { id: e.body.id }, purchaseExpenseType: { code: 'TRANSPORT' }, expenseCategory: { code: 'PURCHASE_EXPENSE' } });
+    expect(t).toMatchObject({ operation: 'PURCHASE_EXPENSE', supplier: { id: x1 }, purchase: { id: pid }, purchaseExpense: { id: e.body.id }, purchaseExpenseType: { code: 'TRANSPORT' }, expenseCategory: { code: 'PURCHASE_EXPENSE' } });
     expect(await cashBal(uzs)).toBe(uzsBefore - 100000);
-    expect(await balance(vt, s2, 'USD')).toBe(before); // ta’minotchi qarzi o‘zgarmaydi
+    expect(await balance(vt, s2, 'USD')).toBe(before); // tovar ta’minotchisi qarzi o‘zgarmaydi
+    expect(await balance(vt, x1, 'UZS')).toBe(x1Before - 50000); // xarajat ta’minotchisiga qarz kamaydi
     d = (await api().get(`/purchases/${pid}`)).body;
     expect(d.expenses[0]).toMatchObject({ paid: 100000, outstanding: 50000, payStatus: 'PARTIALLY_PAID' });
     expect(d.expenses[0].payments.map((x: any) => x.number)).toEqual([p1r.body.number]);
 
     // 5) to‘lovi bor xarajat: bekor qilinmaydi, valyutasi o‘zgarmaydi, summa to‘langandan kam bo‘lmaydi
     expect((await api('dilnoza').post(`/purchase-expenses/${e.body.id}/cancel`, { reason: 'Test' })).body.error.code).toBe('HAS_PAYMENTS');
-    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'USD', amount: 150000 })).body.error.code).toBe('CURRENCY_LOCKED');
-    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 90000 })).body.error.code).toBe('BELOW_PAID');
+    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'USD', amount: 150000, supplierId: x1 })).body.error.code).toBe('CURRENCY_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 90000, supplierId: x1 })).body.error.code).toBe('BELOW_PAID');
+    const x2 = await supplierId('Bojxona Broker Servis');
+    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 150000, supplierId: x2 })).body.error.code).toBe('SUPPLIER_LOCKED');
 
     // 6) to‘lov bekor qilinsa — xarajat yana to‘lanmagan, keyin xarajatni bekor qilish mumkin
     await api('admin').post(`/cash/transactions/${p1r.body.id}/cancel`, { reason: 'Xato' });
     expect(await cashBal(uzs)).toBe(uzsBefore);
     expect((await api().get(`/purchases/${pid}`)).body.expenses[0]).toMatchObject({ paid: 0, payStatus: 'UNPAID' });
+    expect(await balance(vt, x1, 'UZS')).toBe(x1Before - 150000);
+    // to‘lovsiz xarajat: summa va ta’minotchini o‘zgartirish — ledger qayta yoziladi
+    expect((await api('dilnoza').patch(`/purchase-expenses/${e.body.id}`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 120000, supplierId: x2 })).status).toBe(200);
+    expect(await balance(vt, x1, 'UZS')).toBe(x1Before);
+    expect(await balance(vt, x2, 'UZS')).toBe(-120000);
     expect((await api('dilnoza').post(`/purchase-expenses/${e.body.id}/cancel`, { reason: 'Test' })).status).toBe(200);
+    expect(await balance(vt, x2, 'UZS')).toBe(0);
     expect((await api().get(`/purchases/${pid}`)).body.openExpenses).toBe(0);
     expect((await api('bekzod').post('/cash/transactions', { ...pay, accountId: uzs, amount: 1 })).body.error.code).toBe('EXPENSE_CANCELLED');
     expect((await api('bekzod').get(`/cash/payable-expenses?accountId=${uzs}`)).body.some((x: any) => x.id === e.body.id)).toBe(false);
@@ -581,8 +596,8 @@ describe('ma’lumotnomalar (normalizatsiya)', () => {
     try {
       // Xarid menejeri: xarajat kiritish ruxsatisiz
       await setPerms('Xarid menejeri', (p) => p.filter((x) => x !== 'purchase_expenses.manage'));
-      expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, date: '2026-11-30', currency: 'USD', amount: 10 })).status).toBe(403);
-      const e = await api().post(`/purchases/${pid}/expenses`, { typeId: transport, date: '2026-11-30', currency: 'USD', amount: 10 });
+      expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: await supplierId('China Freight Co.'), date: '2026-11-30', currency: 'USD', amount: 10 })).status).toBe(403);
+      const e = await api().post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: await supplierId('China Freight Co.'), date: '2026-11-30', currency: 'USD', amount: 10 });
       expect(e.status).toBe(201);
 
       // Kassir: xarid to‘lovisiz, xarajat to‘lovi bor
@@ -604,5 +619,214 @@ describe('ma’lumotnomalar (normalizatsiya)', () => {
       await setPerms('Kassir', (p) => p);
       await setPerms('Xarid menejeri', (p) => p);
     }
+  });
+});
+
+describe('kassa: ta’minotchi va mijoz bilan kirim/chiqim (xaridsiz)', () => {
+  const cashBal = async (acc: string) => (await api().get('/cash/accounts')).body.find((a: any) => a.id === acc).balance as number;
+  const tx = (body: object, who = 'bekzod') => api(who).post('/cash/transactions', { date: '2026-12-01', comment: '', post: true, ...body });
+
+  it('ta’minotchiga to‘lov xaridga bog‘lanmasdan: qarz kamayadi, taqsimot yo‘q, modda "Ta’minotchiga to‘lov"; bekor qilinsa qaytadi', async () => {
+    const vt = await companyId('VT');
+    const s4 = await supplierId('Ningbo Electric');
+    const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
+    const [bal0, cash0] = [await balance(vt, s4, 'USD'), await cashBal(usd)];
+    const r = await tx({ accountId: usd, operation: 'SUPPLIER_PAYMENT', supplierId: s4, amount: 50 });
+    expect(r.status).toBe(201);
+    expect(await balance(vt, s4, 'USD')).toBe(bal0 + 50);
+    expect(await cashBal(usd)).toBe(cash0 - 50);
+    const t = (await api().get(`/cash/transactions/${r.body.id}`)).body;
+    expect(t).toMatchObject({ operation: 'SUPPLIER_PAYMENT', supplier: { id: s4 }, purchase: null, allocations: [], expenseCategory: { code: 'SUPPLIER' } });
+    // tizim moddasini oddiy chiqimda ishlatib bo‘lmaydi
+    const cat = (await db('expense_categories').where({ code: 'SUPPLIER' }).first('id')).id;
+    expect((await tx({ accountId: usd, operation: 'GENERAL_EXPENSE', expenseCategoryId: cat, amount: 1, comment: 'Xato' })).body.error.code).toBe('PURCHASE_REQUIRED');
+    await api().post(`/cash/transactions/${r.body.id}/cancel`, { reason: 'Test' });
+    expect(await balance(vt, s4, 'USD')).toBe(bal0);
+  });
+
+  it('ta’minotchidan vozvrat: ta’minotchi majburiy, kassaga kirim, ledger’da REFUND (balans kamayadi)', async () => {
+    const vt = await companyId('VT');
+    const s3 = await supplierId('Istanbul Hardware');
+    const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
+    expect((await tx({ accountId: usd, operation: 'SUPPLIER_REFUND', amount: 30 })).status).toBe(422);
+    const [bal0, cash0] = [await balance(vt, s3, 'USD'), await cashBal(usd)];
+    const r = await tx({ accountId: usd, operation: 'SUPPLIER_REFUND', supplierId: s3, amount: 30, comment: 'Nuqsonli tovar uchun' });
+    expect(r.status).toBe(201);
+    expect(await cashBal(usd)).toBe(cash0 + 30);
+    expect(await balance(vt, s3, 'USD')).toBe(bal0 - 30);
+    expect(await db('supplier_ledger_entries').where({ doc_id: r.body.id }).first('entry_type')).toMatchObject({ entry_type: 'REFUND' });
+  });
+
+  it('mijozlar: CRUD, ruxsatlar; mijozdan to‘lov kassaga kirim, ledger’ga ta’sir qilmaydi', async () => {
+    expect((await api('sardor').post('/clients', { name: 'Test mijoz' })).status).toBe(403);
+    expect((await api().post('/clients', { name: 'qurilish market mchj' })).body.error.code).toBe('DUPLICATE');
+    const c = await api().post('/clients', { name: 'Bek Savdo', phone: '+998 90 000 00 00' });
+    expect(c.status).toBe(201);
+    expect((await api('sardor').get('/clients')).body.items.some((x: any) => x.name === 'Bek Savdo')).toBe(true);
+    expect((await api('bekzod').get('/clients/options')).body.some((x: any) => x.id === c.body.id)).toBe(true);
+
+    const uzs = (await db('cash_accounts').where({ name: 'Kassa UZS' }).first('id')).id;
+    expect((await tx({ accountId: uzs, operation: 'CLIENT_PAYMENT', amount: 1000 })).body.error.field).toBe('clientId');
+    const ledger0 = (await db('supplier_ledger_entries').count({ n: '*' }))[0].n;
+    const cash0 = await cashBal(uzs);
+    const r = await tx({ accountId: uzs, operation: 'CLIENT_PAYMENT', clientId: c.body.id, amount: 250000 });
+    expect(r.status).toBe(201);
+    expect(await cashBal(uzs)).toBe(cash0 + 250000);
+    expect((await db('supplier_ledger_entries').count({ n: '*' }))[0].n).toBe(ledger0);
+    const d = (await api().get(`/clients/${c.body.id}`)).body;
+    expect(d.received).toEqual([expect.objectContaining({ currency: 'UZS', amount: 250000, count: 1 })]);
+    expect(d.payments[0]).toMatchObject({ id: r.body.id, amount: 250000, status: 'POSTED' });
+    const list = (await api().get(`/cash/transactions?clientId=${c.body.id}`)).body;
+    expect(list.items.map((x: any) => x.client?.name)).toEqual(['Bek Savdo']);
+    // faolsiz mijozga yangi to‘lov yo‘q
+    await api().patch(`/clients/${c.body.id}`, { name: 'Bek Savdo', active: false });
+    expect((await tx({ accountId: uzs, operation: 'CLIENT_PAYMENT', clientId: c.body.id, amount: 1 })).body.error.code).toBe('INACTIVE_REF');
+  });
+
+  it('oddiy kirim: tavsif majburiy, hech kimga bog‘lanmaydi', async () => {
+    const uzs = (await db('cash_accounts').where({ name: 'Kassa UZS' }).first('id')).id;
+    expect((await tx({ accountId: uzs, operation: 'GENERAL_INCOME', amount: 100 })).body.error.field).toBe('comment');
+    const r = await tx({ accountId: uzs, operation: 'GENERAL_INCOME', amount: 100, comment: 'Ta’sischi', clientId: '00000000-0000-4000-8000-000000000000' });
+    expect(r.status).toBe(201);
+    expect((await api().get(`/cash/transactions/${r.body.id}`)).body).toMatchObject({ client: null, supplier: null });
+  });
+});
+
+describe('xarajat ta’minotchilari', () => {
+  it('alohida bo‘lim: CRUD, ruxsatlar; tovar ta’minotchilari bilan aralashmaydi; akt sverka', async () => {
+    const vt = await companyId('VT');
+    const goods = (await api().get('/suppliers?size=100')).body.items.map((x: any) => x.name);
+    const service = (await api().get('/expense-suppliers?size=100')).body.items.map((x: any) => x.name);
+    expect(goods).not.toContain('TransLogistik MChJ');
+    expect(service).toEqual(expect.arrayContaining(['TransLogistik MChJ', 'China Freight Co.']));
+    expect(service).not.toContain('Shanghai Tools');
+    expect((await api().get('/suppliers/options')).body.some((x: any) => x.name === 'TransLogistik MChJ')).toBe(false);
+    expect((await api().get('/expense-suppliers/options')).body.some((x: any) => x.name === 'TransLogistik MChJ')).toBe(true);
+
+    const c = await api().post('/expense-suppliers', { name: 'Ombor Servis', phone: '+998 90 111 11 11' });
+    expect(c.status).toBe(201);
+    expect((await api().get(`/suppliers/${c.body.id}`)).status).toBe(404);
+    expect((await api('sardor').post('/expense-suppliers', { name: 'Yo‘q' })).status).toBe(403);
+    expect((await api('sardor').get('/expense-suppliers')).status).toBe(200);
+
+    // xarid/buyurtma xarajat ta’minotchisiga berilmaydi
+    const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
+    const p1 = (await db('products').first('id')).id;
+    const bad = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: c.body.id, currency: 'USD', warehouseId: wh, date: '2026-12-01', lines: [{ productId: p1, qty: 1, price: 1 }] });
+    expect(bad.body.error.code).toBe('SUPPLIER_KIND');
+
+    // xarajat → qarz; to‘lov → qarz kamayadi; akt sverkada ikkalasi
+    const pur = (await db('purchases').where({ company_id: vt, status: 'POSTED' }).first('id')).id;
+    const ty = (await db('purchase_expense_types').where({ code: 'TRANSPORT' }).first('id')).id;
+    const e = await api().post(`/purchases/${pur}/expenses`, { typeId: ty, supplierId: c.body.id, date: '2026-12-01', currency: 'USD', amount: 80 });
+    expect(e.status).toBe(201);
+    const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
+    const pay = await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'PURCHASE_EXPENSE', purchaseExpenseId: e.body.id, date: '2026-12-02', amount: 30, comment: '', post: true });
+    expect(pay.status).toBe(201);
+    const d = (await api().get(`/expense-suppliers/${c.body.id}`)).body;
+    expect(d).toMatchObject({ kind: 'SERVICE', balances: [expect.objectContaining({ currency: 'USD', balance: -50 })] });
+    expect(d.expenses[0]).toMatchObject({ id: e.body.id, amount: 80, paid: 30, outstanding: 50 });
+    expect(d.payments[0]).toMatchObject({ id: pay.body.id, operation: 'PURCHASE_EXPENSE' });
+    const r = (await api().get(`/reports/reconciliation?companyId=${vt}&supplierId=${c.body.id}&currency=USD&from=2026-12-01&to=2026-12-31`)).body;
+    expect(r.rows.map((x: any) => [x.entryType, x.debit, x.credit])).toEqual([['EXPENSE', 80, 0], ['PAYMENT', 0, 30]]);
+    expect(r).toMatchObject({ purchases: 80, payments: 30, closing: -50 });
+    // xaridsiz "Ta’minotchiga to‘lov" xarajat ta’minotchisiga ham mumkin
+    const adv = await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'SUPPLIER_PAYMENT', supplierId: c.body.id, date: '2026-12-02', amount: 50, comment: '', post: true });
+    expect(adv.status).toBe(201);
+    expect((await api().get(`/expense-suppliers/${c.body.id}`)).body.balances).toEqual([expect.objectContaining({ currency: 'USD', balance: 0 })]);
+  });
+});
+
+describe('buyurtma va xaridni istalgan holatda tahrirlash', () => {
+  it('tasdiqlangan, xaridi bor buyurtma: to‘liq tahrir; yaxlitlik cheklovlari; bekor qilingani ham tahrirlanadi', async () => {
+    const vt = await companyId('VT');
+    const s1 = await supplierId('Shanghai Tools');
+    const s3 = await supplierId('Istanbul Hardware');
+    const [pa, pb] = (await db('products').where({ active: true }).orderBy('name').limit(2).select('id')).map((x) => x.id);
+    const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
+    const body = { companyId: vt, supplierId: s1, currency: 'USD', date: '2026-12-01', lines: [{ productId: pa, qty: 10, price: 5 }, { productId: pb, qty: 4, price: 2 }] };
+    const o = await api('dilnoza').post('/purchase-orders', body);
+    await api().post(`/purchase-orders/${o.body.id}/confirm`);
+    const lines = (await api().get(`/purchase-orders/${o.body.id}`)).body.lines;
+    const pr = await api('dilnoza').post('/purchases', { orderId: o.body.id, warehouseId: wh, date: '2026-12-02', lines: [{ orderLineId: lines[0].id, qty: 6 }] });
+    await api().post(`/purchases/${pr.body.id}/post`);
+    const keep = (over: object = {}) => ({ ...body, lines: [{ id: lines[0].id, productId: pa, qty: 10, price: 5 }, { id: lines[1].id, productId: pb, qty: 4, price: 2 }], ...over });
+
+    // narx, izoh, yangi qator — mumkin
+    const ok = await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ comment: 'Yangilandi', lines: [{ id: lines[0].id, productId: pa, qty: 12, price: 5.5 }, { id: lines[1].id, productId: pb, qty: 4, price: 2 }, { productId: pb, qty: 1, price: 3 }] }));
+    expect(ok.status).toBe(200);
+    const d = (await api().get(`/purchase-orders/${o.body.id}`)).body;
+    expect(d).toMatchObject({ status: 'CONFIRMED', comment: 'Yangilandi', total: 77 });
+    // cheklovlar
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ supplierId: s3 }))).body.error.code).toBe('SUPPLIER_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ currency: 'EUR' }))).body.error.code).toBe('CURRENCY_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ date: '2026-12-05' }))).body.error.code).toBe('DATE_AFTER_PURCHASE');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[0].id, productId: pa, qty: 5, price: 5 }] }))).body.error.code).toBe('QTY_BELOW_PURCHASED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[0].id, productId: pb, qty: 10, price: 5 }] }))).body.error.code).toBe('LINE_PRODUCT_LOCKED');
+    expect((await api('dilnoza').patch(`/purchase-orders/${o.body.id}`, keep({ lines: [{ id: lines[1].id, productId: pb, qty: 4, price: 2 }] }))).body.error.code).toBe('LINE_IN_USE');
+
+    // xaridsiz, bekor qilingan buyurtma ham tahrirlanadi (ta’minotchi ham)
+    const o2 = await api('dilnoza').post('/purchase-orders', body);
+    await api().post(`/purchase-orders/${o2.body.id}/confirm`);
+    await api().post(`/purchase-orders/${o2.body.id}/cancel`, { reason: 'Test' });
+    const l2 = (await api().get(`/purchase-orders/${o2.body.id}`)).body.lines;
+    const e2 = await api('dilnoza').patch(`/purchase-orders/${o2.body.id}`, { ...body, supplierId: s3, lines: [{ id: l2[0].id, productId: pa, qty: 1, price: 1 }] });
+    expect(e2.status).toBe(200);
+    expect((await api().get(`/purchase-orders/${o2.body.id}`)).body).toMatchObject({ status: 'CANCELLED', supplier: { id: s3 }, total: 1 });
+  });
+
+  it('postlangan xarid tahriri ledger’ni moslaydi; to‘lov bo‘lsa ta’minotchi o‘zgarmaydi, summa to‘langandan kam bo‘lmaydi; bekor qilingani balansga ta’sir qilmaydi', async () => {
+    const vt = await companyId('VT');
+    const s4 = await supplierId('Ningbo Electric');
+    const s3 = await supplierId('Istanbul Hardware');
+    const pa = (await db('products').where({ active: true }).orderBy('name').first('id')).id;
+    const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
+    const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
+    const body = (over: object = {}) => ({ companyId: vt, supplierId: s4, currency: 'USD', warehouseId: wh, date: '2026-12-01', lines: [{ productId: pa, qty: 10, price: 10 }], ...over });
+    const bal0 = await balance(vt, s4, 'USD');
+    const c = await api('dilnoza').post('/purchases', body());
+    await api().post(`/purchases/${c.body.id}/post`);
+    expect(await balance(vt, s4, 'USD')).toBe(bal0 - 100);
+
+    // postlangan: summa va ta’minotchi o‘zgaradi — qarz ko‘chadi
+    const bal3 = await balance(vt, s3, 'USD');
+    expect((await api('dilnoza').patch(`/purchases/${c.body.id}`, body({ supplierId: s3, lines: [{ productId: pa, qty: 8, price: 10 }] }))).status).toBe(200);
+    expect(await balance(vt, s4, 'USD')).toBe(bal0);
+    expect(await balance(vt, s3, 'USD')).toBe(bal3 - 80);
+    expect((await api().get(`/purchases/${c.body.id}`)).body).toMatchObject({ status: 'POSTED', total: 80, supplier: { id: s3 } });
+
+    // to‘lovdan keyin
+    await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'SUPPLIER_PAYMENT', purchaseId: c.body.id, date: '2026-12-02', amount: 50, comment: '', post: true });
+    expect((await api('dilnoza').patch(`/purchases/${c.body.id}`, body({ supplierId: s4, lines: [{ productId: pa, qty: 8, price: 10 }] }))).body.error.code).toBe('SUPPLIER_LOCKED');
+    expect((await api('dilnoza').patch(`/purchases/${c.body.id}`, body({ supplierId: s3, lines: [{ productId: pa, qty: 4, price: 10 }] }))).body.error.code).toBe('BELOW_PAID');
+    expect((await api('dilnoza').patch(`/purchases/${c.body.id}`, body({ supplierId: s3, lines: [{ productId: pa, qty: 6, price: 10 }] }))).status).toBe(200);
+    expect((await api().get(`/purchases/${c.body.id}`)).body).toMatchObject({ total: 60, paid: 50, outstanding: 10, payStatus: 'PARTIALLY_PAID' });
+    expect(await balance(vt, s3, 'USD')).toBe(bal3 - 10);
+
+    // bekor qilingan (postlangan) xarid tahriri — balans 0 qoladi
+    const c2 = await api('dilnoza').post('/purchases', body());
+    await api().post(`/purchases/${c2.body.id}/post`);
+    await api().post(`/purchases/${c2.body.id}/cancel`, { reason: 'Test' });
+    expect(await balance(vt, s4, 'USD')).toBe(bal0);
+    expect((await api('dilnoza').patch(`/purchases/${c2.body.id}`, body({ lines: [{ productId: pa, qty: 3, price: 10 }] }))).status).toBe(200);
+    expect(await balance(vt, s4, 'USD')).toBe(bal0);
+    expect((await db('supplier_ledger_entries').where({ doc_id: c2.body.id }).orderBy('entry_type').select('entry_type', 'amount')).map((x) => [x.entry_type, Number(x.amount)]))
+      .toEqual([['PURCHASE', -30], ['PURCHASE_REVERSAL', 30]]);
+  });
+
+  it('buyurtma asosidagi postlangan xarid: qoldiq o‘zini hisobga olmay tekshiriladi', async () => {
+    const vt = await companyId('VT');
+    const s1 = await supplierId('Shanghai Tools');
+    const pa = (await db('products').where({ active: true }).orderBy('name').first('id')).id;
+    const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
+    const o = await api('dilnoza').post('/purchase-orders', { companyId: vt, supplierId: s1, currency: 'USD', date: '2026-12-01', lines: [{ productId: pa, qty: 10, price: 5 }] });
+    await api().post(`/purchase-orders/${o.body.id}/confirm`);
+    const line = (await api().get(`/purchase-orders/${o.body.id}`)).body.lines[0].id;
+    const p = await api('dilnoza').post('/purchases', { orderId: o.body.id, warehouseId: wh, date: '2026-12-02', lines: [{ orderLineId: line, qty: 6 }] });
+    await api().post(`/purchases/${p.body.id}/post`);
+    const upd = (qty: number) => api('dilnoza').patch(`/purchases/${p.body.id}`, { orderId: o.body.id, warehouseId: wh, date: '2026-12-02', lines: [{ orderLineId: line, qty }] });
+    expect((await upd(10)).status).toBe(200);
+    expect((await upd(11)).body.error.code).toBe('QTY_EXCEEDS_REMAINING');
+    expect((await api().get(`/purchase-orders/${o.body.id}`)).body.fulfillment).toBe('FULLY_PURCHASED');
   });
 });
