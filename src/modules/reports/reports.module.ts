@@ -49,7 +49,7 @@ export class ReportsService {
       };
     });
     const [supplier, company] = await Promise.all([
-      this.db('suppliers').where({ id: q.supplierId }).first('id', 'name', 'kind'),
+      this.db('suppliers').where({ id: q.supplierId }).first('id', 'name'),
       this.db('companies').where({ id: q.companyId }).first('id', 'name', 'code'),
     ]);
     if (!supplier) throw invalid('VALIDATION', 'Ta’minotchi topilmadi.', 'supplierId');
@@ -69,13 +69,13 @@ export class ReportsService {
       .join('suppliers as s', 's.id', 'l.supplier_id')
       .join('companies as c', 'c.id', 'l.company_id')
       .whereIn('l.company_id', cos)
-      .groupBy('l.supplier_id', 's.name', 's.kind', 'l.company_id', 'c.name', 'c.code', 'l.currency')
+      .groupBy('l.supplier_id', 's.name', 'l.company_id', 'c.name', 'c.code', 'l.currency')
       .havingRaw('sum(l.amount) <> 0')
       .orderBy([{ column: 's.name' }, { column: 'c.code' }, { column: 'l.currency' }])
-      .select('l.supplier_id', 's.name as supplier_name', 's.kind as supplier_kind', 'l.company_id', 'c.name as company_name', 'c.code as company_code', 'l.currency')
+      .select('l.supplier_id', 's.name as supplier_name', 'l.company_id', 'c.name as company_name', 'c.code as company_code', 'l.currency')
       .sum({ balance: 'l.amount' });
     return rows.map((r: any) => ({
-      supplier: { id: r.supplier_id, name: r.supplier_name, kind: r.supplier_kind },
+      supplier: { id: r.supplier_id, name: r.supplier_name },
       company: { id: r.company_id, name: r.company_name, code: r.company_code },
       currency: r.currency,
       balance: toNum(round(r.balance, dpOf(r.currency))),

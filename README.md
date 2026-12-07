@@ -131,12 +131,17 @@ Ro‘yxatlar bir xil andozada qurilgan: sarlavha va segment, yig‘iladigan filt
   - *Xarid uchun to‘lov* (`purchaseId`): xaridning to‘lanmagan qoldig‘idan oshmaydi, postlashda shu xaridga avtomatik taqsimlanadi (`payment_allocations`).
   - *Ta’minotchiga to‘lov* (tizim moddasi `SUPPLIER`, `supplierId`): xaridga bog‘lanmaydi, faqat ta’minotchi qarzini kamaytiradi (ledger `PAYMENT`, +). Qarz bo‘lmasa, balans musbat bo‘ladi (avans).
   - Qo‘lda taqsimlash va "Avansdan qoplash" yo‘q.
-- **Xarajat ta’minotchilari** (logistika, bojxona brokeri va h.k.) — alohida bo‘lim (`/expense-suppliers`, ruxsatlar `expense_suppliers.read` / `expense_suppliers.manage`).
-  - Bu `suppliers.kind = 'SERVICE'`: buyurtma va xarid ularga berilmaydi (`SUPPLIER_KIND`), tovar ta’minotchilari ro‘yxatida ko‘rinmaydi.
+- **Ta’minotchilar yagona ro‘yxat**: bitta ta’minotchi buyurtma/xaridda ham, xarid xarajatida ham (logistika, bojxona brokeri va h.k.) tanlanadi; balans va akt sverka umumiy ledger’da.
   - Xarid xarajatida ta’minotchi majburiy. Xarajat yaratilsa ledger’da `EXPENSE` (−, qarzimiz) yoziladi; tahrirlansa yozuv qayta yoziladi; bekor qilinsa `EXPENSE_REVERSAL` (+).
   - "Xarid xarajati uchun to‘lov" postlansa `PAYMENT` (+), ya’ni qarz kamayadi; bekor qilinsa `PAYMENT_REVERSAL`.
-  - Akt sverka va balanslar tovar ta’minotchilarinikidek ishlaydi. Ta’minotchisiz eski xarajatlar ledger’ga ta’sir qilmaydi.
+  - Ta’minotchisiz eski xarajatlar ledger’ga ta’sir qilmaydi.
   - To‘lovi bor xarajatning ta’minotchisi, valyutasi va turi o‘zgarmaydi.
+- **Valyuta kursi (USD ga nisbatan)**: Ma’lumotnomalar → Valyutalar’da `usd_rate` = 1 USD necha birlik (USD — doim 1; bo‘sh bo‘lsa USD ekvivalenti ko‘rsatilmaydi).
+  - Xarid va xarid xarajati yaratilganda joriy kurs hujjatga yoziladi (snapshot); kurs keyin o‘zgarsa eski hujjatlar o‘z kursida qoladi. Valyuta almashsa — yangi joriy kurs. Kursi yo‘q eski hujjatlarda joriy kurs olinadi.
+  - Xarid formasida va kartasida har qator narxining USD dagisi va jami USD da; xaridlar jadvalida summa ostida kichik USD summa. Valyuta USD bo‘lsa qo‘shimcha USD ko‘rsatilmaydi.
+- **Kassa formasi**: ta’minotchi tanlanganda shu kassa kompaniyasidagi valyuta bo‘yicha balans ko‘rsatiladi (− qizil — qarzimiz, + yashil — avans), `GET /suppliers/:id/balances` (`payments.read` yoki `suppliers.read`).
+- **Mahsulot**: SKU va tavsiya narx ixtiyoriy.
+- **Buyurtma yetkazish muddati**: jadvalda yetkazish sanasi ostida necha kun qolgani — 10 kundan ko‘p yashil, 4–10 sariq, 1–3 och qizil, bugun yoki o‘tib ketgan to‘q qizil (bekor qilingan va to‘liq xarid qilinganlarda ko‘rsatilmaydi).
 - **Kirim turlari** (kassa → kirim):
   - *Oddiy kirim* (`GENERAL_INCOME`): hech kimga bog‘lanmaydi, tavsif majburiy.
   - *Mijozdan to‘lov* (`CLIENT_PAYMENT`, `clientId`): kassaga +, ledger’ga ta’sir qilmaydi. Mijozlar "Mijozlar" bo‘limida yuritiladi (`clients.read` / `clients.manage`).

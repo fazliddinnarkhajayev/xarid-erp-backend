@@ -6,13 +6,15 @@ import { DEFAULT_CURRENCIES } from '../../database/reference-data';
  * Valyuta reestri (xotirada). Ilova ishga tushganda va valyuta qo‘shilgan/tahrirlanganda bazadan
  * qayta yuklanadi (RegistryService) — dpOf() sinxron qoladi. Standart qiymatlar seed/CLI uchun.
  */
-export const CURRENCIES: Record<string, { decimals: number; name: string; active: boolean }> = Object.fromEntries(
-  DEFAULT_CURRENCIES.map((c) => [c.code, { decimals: c.decimals, name: c.name, active: true }]),
+export const CURRENCIES: Record<string, { decimals: number; name: string; active: boolean; usdRate: string | null }> = Object.fromEntries(
+  DEFAULT_CURRENCIES.map((c) => [c.code, { decimals: c.decimals, name: c.name, active: true, usdRate: c.code === 'USD' ? '1' : null }]),
 );
-export function setCurrencies(rows: { code: string; name: string; decimals: number; active: boolean }[]) {
+export function setCurrencies(rows: { code: string; name: string; decimals: number; active: boolean; usd_rate?: string | null }[]) {
   for (const k of Object.keys(CURRENCIES)) delete CURRENCIES[k];
-  for (const r of rows) CURRENCIES[r.code] = { decimals: r.decimals, name: r.name, active: r.active };
+  for (const r of rows) CURRENCIES[r.code] = { decimals: r.decimals, name: r.name, active: r.active, usdRate: r.usd_rate ?? null };
 }
+/** Joriy kurs: 1 USD necha birlik (kiritilmagan bo‘lsa null). */
+export const usdRateOf = (cur: string): string | null => (cur === 'USD' ? '1' : CURRENCIES[cur]?.usdRate ?? null);
 export const dpOf = (cur: string) => CURRENCIES[cur]?.decimals ?? 2;
 /** Mavjud valyuta kodi (faolsiz ham — eski hujjatlarni tahrirlash/hisobot uchun). */
 export const currencyCode = z.string({ message: 'Valyutani tanlang.' }).trim().toUpperCase()
@@ -39,3 +41,7 @@ export function docTotals(lines: LineInput[], overallDiscount: Decimal.Value | n
   const overall = D(overallDiscount);
   return { subtotal, overall, total: round(subtotal.minus(overall), dp) };
 }
+
+/** USD ekvivalenti (2 xona); kurs yo‘q bo‘lsa null. rate — 1 USD necha birlik. */
+export const toUsd = (amount: Decimal.Value, rate: Decimal.Value | null | undefined) =>
+  rate && D(rate).gt(0) ? toNum(round(D(amount).div(rate), 2)) : null;

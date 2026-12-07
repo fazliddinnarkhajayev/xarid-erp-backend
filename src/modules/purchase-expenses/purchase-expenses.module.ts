@@ -8,7 +8,7 @@ import type { AuthUser } from '../../common/auth.constants';
 import { assertCompany, isoDate } from '../../common/utils/list';
 import { today } from '../../common/utils/date';
 import { conflict, invalid, notFound } from '../../common/errors/business.exception';
-import { currencyCode, D, dpOf, fmtMoney, round } from '../../common/utils/money';
+import { currencyCode, D, dpOf, fmtMoney, round, usdRateOf } from '../../common/utils/money';
 import { AuditService } from '../core/audit.service';
 import { LedgerService } from '../core/ledger.service';
 import { NumberingService } from '../core/numbering.service';
@@ -17,7 +17,7 @@ import { assertActiveRef } from '../references/dictionaries';
 
 const expenseSchema = z.object({
   typeId: z.string().uuid('Xarajat turini tanlang.'),
-  supplierId: z.string({ message: 'Xarajat ta’minotchisini tanlang.' }).uuid('Xarajat ta’minotchisini tanlang.'),
+  supplierId: z.string({ message: 'Ta’minotchini tanlang.' }).uuid('Ta’minotchini tanlang.'),
   date: isoDate,
   currency: currencyCode,
   amount: z.coerce.number({ message: 'Summani kiriting.' }).positive('Summa 0 dan katta bo‘lsin.'),
@@ -26,7 +26,7 @@ const expenseSchema = z.object({
 type ExpenseDto = z.infer<typeof expenseSchema>;
 
 /**
- * Xarid xarajatlari — xarajat ta’minotchisiga (suppliers.kind = SERVICE) majburiyat. Kassaga ta’sir qilmaydi:
+ * Xarid xarajatlari — ta’minotchiga (istalgan, tovar ta’minotchisi bilan bitta ro‘yxat) majburiyat. Kassaga ta’sir qilmaydi:
  * yaratilganda ledger’da EXPENSE (−, qarzimiz), to‘lov kassa bo‘limida "Xarid xarajati uchun to‘lov" chiqimi bilan
  * (CashService, PURCHASE_EXPENSE → ledger PAYMENT, +). Bekor qilinsa EXPENSE_REVERSAL (+).
  * Eski xarajatlarda ta’minotchi bo‘lmasligi mumkin — ular ledger’ga ta’sir qilmaydi.
@@ -40,11 +40,10 @@ export class PurchaseExpensesService {
     private readonly ledger: LedgerService,
   ) {}
 
-  /** Xarajat ta’minotchisi: SERVICE turidagi, faol (yoki tahrirda — o‘zgarmagan joriy). */
+  /** Ta’minotchi: faol (yoki tahrirda — o‘zgarmagan joriy). */
   private async assertSupplier(trx: Knex.Transaction, id: string, current?: string | null) {
-    const s = await trx('suppliers').where({ id }).first('id', 'name', 'kind', 'active');
-    if (!s) throw invalid('VALIDATION', 'Xarajat ta’minotchisi topilmadi.', 'supplierId');
-    if (s.kind !== 'SERVICE') throw invalid('SUPPLIER_KIND', `${s.name} — tovar ta’minotchisi. Xarajat ta’minotchisini tanlang.`, 'supplierId');
+    const s = await trx('suppliers').where({ id }).first('id', 'name', 'active');
+    if (!s) throw invalid('VALIDATION', 'Ta’minotchi topilmadi.', 'supplierId');
     if (!s.active && s.id !== current) throw invalid('INACTIVE_REF', `${s.name} faolsiz.`, 'supplierId');
     return s;
   }
@@ -73,7 +72,7 @@ export class PurchaseExpensesService {
       const number = await this.numbering.next(trx, 'XR');
       const [e] = await trx('purchase_expenses').insert({
         number, company_id: p.company_id, purchase_id: p.id, type_id: dto.typeId, supplier_id: sup.id, date: dto.date, currency: dto.currency,
-        amount: amount.toString(), comment: dto.comment, created_by: user.id,
+        usd_rate: usdRateOf(dto.currency), amount: amount.toString(), comment: dto.comment, created_by: user.id,
       }).returning('*');
       await this.syncLedger(trx, e);
       await this.audit.log(trx, 'purchase', p.id, `Xarajat qo‘shildi: ${number}`, user.id, `${sup.name}: ${fmtMoney(amount, dto.currency)} — kassadan hali to‘lanmagan`);
@@ -101,6 +100,8 @@ export class PurchaseExpensesService {
       }
       const [upd] = await trx('purchase_expenses').where({ id }).update({
         type_id: dto.typeId, supplier_id: sup.id, date: dto.date, currency: dto.currency, amount: amount.toString(), comment: dto.comment, updated_at: trx.fn.now(),
+        // Kurs — yaratilgandagi; valyuta almashsa joriy kurs olinadi
+        usd_rate: dto.currency === e.currency ? (e.usd_rate ?? usdRateOf(dto.currency)) : usdRateOf(dto.currency),
       }).returning('*');
       await this.syncLedger(trx, upd);
       await this.audit.log(trx, 'purchase', e.purchase_id, `Xarajat tahrirlandi: ${e.number}`, user.id, fmtMoney(amount, dto.currency));

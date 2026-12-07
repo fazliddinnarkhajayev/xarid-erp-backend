@@ -19,6 +19,8 @@ export async function seedBase(knex: Knex) {
 
 
   await knex('currencies').insert(DEFAULT_CURRENCIES);
+  // Namunaviy kurslar (1 USD necha birlik) — prod’da Ma’lumotnomalar → Valyutalar’da kiritiladi
+  for (const [code, usd_rate] of [['USD', 1], ['CNY', 7.2], ['UZS', 12800]] as const) await knex('currencies').where({ code }).update({ usd_rate });
   await knex('units').insert(DEFAULT_UNITS);
   await knex('countries').insert(DEFAULT_COUNTRIES.map(({ code, name }) => ({ code, name })));
   await knex('purchase_expense_types').insert(DEFAULT_PURCHASE_EXPENSE_TYPES);
@@ -72,7 +74,7 @@ export async function seedBase(knex: Knex) {
     ['x3', 'China Freight Co.', 'CN', 'Zhang Min', '+86 21 6888 1200', 'ops@chinafreight.cn', 'Shanghai, Yangshan porti', 'Dengiz fraxti'],
   ];
   for (const [k, name, country_code, contact, phone, email, address, comment] of serviceSuppliers) {
-    const [r] = await knex('suppliers').insert({ kind: 'SERVICE', name, country_code, contact, phone, email, address, comment }).returning('id');
+    const [r] = await knex('suppliers').insert({ name, country_code, contact, phone, email, address, comment }).returning('id');
     sup[k] = r.id;
   }
 

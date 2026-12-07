@@ -5,7 +5,7 @@ import { InjectKnex } from '../../database/database.module';
 import type { AuthUser } from '../../common/auth.constants';
 import { assertCompany, like, paginate, parseSort, scopeCompanies } from '../../common/utils/list';
 import { conflict, invalid, notFound } from '../../common/errors/business.exception';
-import { D, dpOf, fmtMoney, round, toNum } from '../../common/utils/money';
+import { D, dpOf, fmtMoney, round, toNum, toUsd, usdRateOf } from '../../common/utils/money';
 import { assertQty } from '../../common/utils/units';
 import { today } from '../../common/utils/date';
 import { AuditService } from '../core/audit.service';
@@ -144,6 +144,7 @@ export class PurchasesService {
       })),
       expenses: expenses.map((e) => ({
         id: e.id, number: e.number, date: e.date, status: e.status, amount: toNum(e.amount), currency: e.currency, comment: e.comment,
+        usdRate: e.usd_rate ?? usdRateOf(e.currency) ? toNum(e.usd_rate ?? usdRateOf(e.currency)) : null, usdAmount: toUsd(e.amount, e.usd_rate ?? usdRateOf(e.currency)),
         type: { id: e.type_id, code: e.type_code, name: e.type_name }, createdByName: e.created_by_name,
         supplier: e.supplier_id ? { id: e.supplier_id, name: e.supplier_name } : null,
         paid: toNum(e.paid), outstanding: e.status === 'ACTIVE' ? toNum(D(e.amount).minus(e.paid)) : 0,
@@ -166,7 +167,7 @@ export class PurchasesService {
       const number = await this.numbering.next(trx, 'IN');
       const [p] = await trx('purchases')
         .insert({
-          number, order_id: head.orderId, company_id: head.companyId, supplier_id: head.supplierId, currency: head.currency,
+          number, order_id: head.orderId, company_id: head.companyId, supplier_id: head.supplierId, currency: head.currency, usd_rate: usdRateOf(head.currency),
           warehouse_id: dto.warehouseId, date: dto.date, transport_no: dto.transportNo,
           overall_discount: dto.overallDiscount, total: totals.total.toString(), comment: dto.comment, created_by: user.id,
         })
@@ -201,6 +202,7 @@ export class PurchasesService {
       await trx('purchase_lines').insert(lines.map((l) => ({ ...l, purchase_id: id })));
       await trx('purchases').where({ id }).update({
         company_id: head.companyId, supplier_id: head.supplierId, currency: head.currency,
+        usd_rate: head.currency === p.currency ? (p.usd_rate ?? usdRateOf(head.currency)) : usdRateOf(head.currency),
         warehouse_id: dto.warehouseId, date: dto.date, transport_no: dto.transportNo,
         overall_discount: dto.overallDiscount, total: totals.total.toString(), comment: dto.comment, updated_at: trx.fn.now(),
       });
@@ -296,7 +298,6 @@ export class PurchasesService {
     assertCompany(user, dto.companyId!);
     const supplier = await trx('suppliers').where({ id: dto.supplierId }).first();
     if (!supplier) throw invalid('VALIDATION', 'Ta’minotchi topilmadi.', 'supplierId');
-    if (supplier.kind !== 'GOODS') throw invalid('SUPPLIER_KIND', 'Bu xarajat ta’minotchisi — xarid tovar ta’minotchisiga qilinadi.', 'supplierId');
     if (!supplier.active && supplier.id !== cur?.supplier_id) throw invalid('SUPPLIER_INACTIVE', 'Ta’minotchi faolsiz.', 'supplierId');
     return { orderId: null, orderDate: null, companyId: dto.companyId!, supplierId: dto.supplierId!, currency: dto.currency! };
   }
@@ -343,6 +344,7 @@ export class PurchasesService {
 
   private mapHeader(p: any) {
     const total = D(p.total), paid = D(p.paid ?? 0);
+    const rate = p.usd_rate ?? usdRateOf(p.currency);
     const posted = p.status === 'POSTED';
     return {
       id: p.id, number: p.number, status: p.status, currency: p.currency, date: p.date,
@@ -352,6 +354,8 @@ export class PurchasesService {
       warehouse: { id: p.warehouse_id, name: p.warehouse_name },
       transportNo: p.transport_no, overallDiscount: toNum(p.overall_discount),
       total: toNum(total), paid: toNum(paid), outstanding: posted ? toNum(total.minus(paid)) : 0,
+      /** Kurs: 1 USD necha birlik — xarid yaratilgandagi (eski xaridlarda joriy). */
+      usdRate: rate ? toNum(rate) : null, usdTotal: toUsd(total, rate),
       payStatus: posted ? payStatusOf(total, paid) : null,
       /** To‘lanmagan qoldig‘i bor faol xarid xarajatlari soni. */
       openExpenses: Number(p.open_expenses ?? 0),

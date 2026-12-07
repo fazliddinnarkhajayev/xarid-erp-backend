@@ -151,7 +151,7 @@ export class CashService {
     const statusRank = `case t.status when 'DRAFT' then 0 when 'POSTED' then 1 else 2 end`;
     const [col, dir] = parseSort(f.sort, { number: 't.number', date: 't.date', amount: signed, status: statusRank }, 'date:desc');
     base
-      .select('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 's.kind as supplier_kind', 'cl.name as client_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
+      .select('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 'cl.name as client_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
         this.db.raw('coalesce(x.allocated, 0) as allocated'))
       .orderByRaw(`${col} ${dir}, t.number desc`);
     const [{ items, total }, [stats]] = await Promise.all([paginate<any>(base, f.page, f.size), statsQ]);
@@ -171,7 +171,7 @@ export class CashService {
       .leftJoin('purchase_expense_types as pet', 'pet.id', 't.purchase_expense_type_id')
       .leftJoin('purchase_expenses as pe', 'pe.id', 't.purchase_expense_id')
       .where('t.id', id)
-      .first('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 's.kind as supplier_kind', 'cl.name as client_name', 'u.name as created_by_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
+      .first('t.*', 'a.name as account_name', 'c.name as company_name', 'c.code as company_code', 's.name as supplier_name', 'cl.name as client_name', 'u.name as created_by_name', 'ec.name as expense_category_name', 'ec.code as expense_category_code', 'pu.number as purchase_number', 'pet.code as pet_code', 'pet.name as pet_name', 'pe.number as pe_number',
         this.db.raw('coalesce(x.allocated, 0) as allocated'));
     if (!t) throw notFound('Kassa operatsiyasi');
     assertCompany(user, t.company_id);
@@ -416,7 +416,7 @@ export class CashService {
       currency: t.currency, amount: toNum(t.amount),
       account: { id: t.account_id, name: t.account_name },
       company: { id: t.company_id, name: t.company_name, code: t.company_code },
-      supplier: t.supplier_id ? { id: t.supplier_id, name: t.supplier_name, kind: t.supplier_kind } : null,
+      supplier: t.supplier_id ? { id: t.supplier_id, name: t.supplier_name } : null,
       client: t.client_id ? { id: t.client_id, name: t.client_name } : null,
       purchase: t.purchase_id ? { id: t.purchase_id, number: t.purchase_number } : null,
       purchaseExpense: t.purchase_expense_id ? { id: t.purchase_expense_id, number: t.pe_number } : null,

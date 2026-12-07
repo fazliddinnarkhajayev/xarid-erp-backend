@@ -4,7 +4,7 @@ import { InjectKnex } from '../../database/database.module';
 import type { AuthUser } from '../../common/auth.constants';
 import { assertCompany, like, paginate, parseSort, scopeCompanies } from '../../common/utils/list';
 import { conflict, invalid, notFound } from '../../common/errors/business.exception';
-import { D, dpOf, fmtMoney, round, toNum } from '../../common/utils/money';
+import { D, dpOf, fmtMoney, round, toNum, usdRateOf } from '../../common/utils/money';
 import { assertQty } from '../../common/utils/units';
 import { AuditService } from '../core/audit.service';
 import { NumberingService } from '../core/numbering.service';
@@ -204,7 +204,10 @@ export class PurchaseOrdersService {
         }
       }
       if (headChanged && purchases.length) {
-        await trx('purchases').whereIn('id', purchases.map((p) => p.id)).update({ supplier_id: dto.supplierId, currency: dto.currency, updated_at: trx.fn.now() });
+        await trx('purchases').whereIn('id', purchases.map((p) => p.id)).update({
+          supplier_id: dto.supplierId, currency: dto.currency, updated_at: trx.fn.now(),
+          ...(dto.currency !== o.currency ? { usd_rate: usdRateOf(dto.currency) } : {}),
+        });
         await trx('supplier_ledger_entries').where({ doc_type: 'purchase' }).whereIn('doc_id', purchases.map((p) => p.id))
           .update({ supplier_id: dto.supplierId, currency: dto.currency });
         for (const p of purchases) await this.audit.log(trx, 'purchase', p.id, 'Buyurtmadan yangilandi', user.id, 'Ta’minotchi/valyuta buyurtma bilan birga o‘zgardi');
@@ -257,9 +260,8 @@ export class PurchaseOrdersService {
 
   /** Ta’minotchi/mahsulotlarni tekshiradi, mahsulot nomi/SKU/birligini snapshot qiladi, summalarni hisoblaydi. */
   private async prepareLines(trx: Knex.Transaction, dto: OrderDto, currentSupplier?: string) {
-    const supplier = await trx('suppliers').where({ id: dto.supplierId }).first('id', 'active', 'kind');
+    const supplier = await trx('suppliers').where({ id: dto.supplierId }).first('id', 'active');
     if (!supplier) throw invalid('VALIDATION', 'Ta’minotchi topilmadi.', 'supplierId');
-    if (supplier.kind !== 'GOODS') throw invalid('SUPPLIER_KIND', 'Bu xarajat ta’minotchisi — buyurtma tovar ta’minotchisiga beriladi.', 'supplierId');
     if (!supplier.active && supplier.id !== currentSupplier) throw invalid('SUPPLIER_INACTIVE', 'Faolsiz ta’minotchiga buyurtma berilmaydi.', 'supplierId');
     const ids = [...new Set(dto.lines.map((l) => l.productId))];
     const products = await trx('products').whereIn('id', ids).select('id', 'name', 'sku', 'unit', 'active');
@@ -269,7 +271,7 @@ export class PurchaseOrdersService {
       if (!p) throw invalid('VALIDATION', `${i + 1}-qator: mahsulot topilmadi.`, `lines.${i}.productId`);
       if (!p.active && !l.id) throw invalid('PRODUCT_INACTIVE', `${i + 1}-qator: "${p.name}" faolsiz, yangi qatorga tanlanmaydi.`, `lines.${i}.productId`);
       assertQty(l.qty, p.unit, `${i + 1}-qator, ${p.name}`, `lines.${i}.qty`);
-      return { product_id: p.id, name: p.name, sku: p.sku, unit: p.unit, qty: round(l.qty, 3).toString(), price: round(l.price, 4).toString(), discount: round(l.discount, dp).toString() };
+      return { product_id: p.id, name: p.name, sku: p.sku ?? '', unit: p.unit, qty: round(l.qty, 3).toString(), price: round(l.price, 4).toString(), discount: round(l.discount, dp).toString() };
     });
     const totals = validateDocLines(lines, dto.overallDiscount, dp);
     return { totals, lines };

@@ -2,10 +2,11 @@ import { Body, Controller, Get, Module, Param, ParseUUIDPipe, Patch, Post, Query
 import { CurrentUser, RequirePermissions } from '../../common/decorators/auth.decorators';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import type { AuthUser } from '../../common/auth.constants';
+import { forbidden } from '../../common/errors/business.exception';
 import { SuppliersService } from './suppliers.service';
 import { SupplierDto, supplierListQuery, SupplierListQuery, supplierSchema } from './suppliers.dto';
 
-/** Tovar ta’minotchilari: buyurtma va xaridlar shularga beriladi. */
+/** Ta’minotchilar: buyurtma, xarid va xarid xarajatlari shularga beriladi (bitta ledger). */
 @Controller('suppliers')
 export class SuppliersController {
   constructor(private readonly suppliers: SuppliersService) {}
@@ -13,70 +14,39 @@ export class SuppliersController {
   @Get()
   @RequirePermissions('suppliers.read')
   list(@CurrentUser() u: AuthUser, @Query(new ZodValidationPipe(supplierListQuery)) q: SupplierListQuery) {
-    return this.suppliers.list(u, q, 'GOODS');
+    return this.suppliers.list(u, q);
   }
 
   @Get('options')
   options() {
-    return this.suppliers.options('GOODS');
+    return this.suppliers.options();
+  }
+
+  /** Kassa formasi uchun: ta’minotchi bilan valyuta bo‘yicha balans (− qarzimiz, + avans). Kassa yoki ta’minotchi ruxsati yetadi. */
+  @Get(':id/balances')
+  balances(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('companyId') companyId?: string) {
+    if (!u.permissions.includes('payments.read') && !u.permissions.includes('suppliers.read')) throw forbidden('FORBIDDEN', 'Ruxsat yo‘q.');
+    return this.suppliers.balances(u, id, companyId);
   }
 
   @Get(':id')
   @RequirePermissions('suppliers.read')
   get(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('companyId') companyId?: string) {
-    return this.suppliers.get(u, id, 'GOODS', companyId);
+    return this.suppliers.get(u, id, companyId);
   }
 
   @Post()
   @RequirePermissions('suppliers.manage')
   create(@Body(new ZodValidationPipe(supplierSchema)) dto: SupplierDto, @CurrentUser() u: AuthUser) {
-    return this.suppliers.create(dto, u, 'GOODS');
+    return this.suppliers.create(dto, u);
   }
 
   @Patch(':id')
   @RequirePermissions('suppliers.manage')
   update(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(supplierSchema)) dto: SupplierDto, @CurrentUser() u: AuthUser) {
-    return this.suppliers.update(id, dto, u, 'GOODS');
+    return this.suppliers.update(id, dto, u);
   }
 }
 
-/**
- * Xarid xarajati ta’minotchilari (logistika, bojxona brokeri, ...): xarid xarajatlari shularga biriktiriladi.
- * Hisob-kitob o‘sha ledger’da: xarajat — qarzimiz (−), "Xarid xarajati uchun to‘lov" — qarz kamayadi (+).
- */
-@Controller('expense-suppliers')
-export class ExpenseSuppliersController {
-  constructor(private readonly suppliers: SuppliersService) {}
-
-  @Get()
-  @RequirePermissions('expense_suppliers.read')
-  list(@CurrentUser() u: AuthUser, @Query(new ZodValidationPipe(supplierListQuery)) q: SupplierListQuery) {
-    return this.suppliers.list(u, q, 'SERVICE');
-  }
-
-  @Get('options')
-  options() {
-    return this.suppliers.options('SERVICE');
-  }
-
-  @Get(':id')
-  @RequirePermissions('expense_suppliers.read')
-  get(@CurrentUser() u: AuthUser, @Param('id', ParseUUIDPipe) id: string, @Query('companyId') companyId?: string) {
-    return this.suppliers.get(u, id, 'SERVICE', companyId);
-  }
-
-  @Post()
-  @RequirePermissions('expense_suppliers.manage')
-  create(@Body(new ZodValidationPipe(supplierSchema)) dto: SupplierDto, @CurrentUser() u: AuthUser) {
-    return this.suppliers.create(dto, u, 'SERVICE');
-  }
-
-  @Patch(':id')
-  @RequirePermissions('expense_suppliers.manage')
-  update(@Param('id', ParseUUIDPipe) id: string, @Body(new ZodValidationPipe(supplierSchema)) dto: SupplierDto, @CurrentUser() u: AuthUser) {
-    return this.suppliers.update(id, dto, u, 'SERVICE');
-  }
-}
-
-@Module({ controllers: [SuppliersController, ExpenseSuppliersController], providers: [SuppliersService] })
+@Module({ controllers: [SuppliersController], providers: [SuppliersService] })
 export class SuppliersModule {}

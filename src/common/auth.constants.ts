@@ -21,9 +21,6 @@ export const PERMISSION_GROUPS = [
   { key: 'suppliers', label: 'Ta’minotchilar', items: [
     ['suppliers.read', 'Ko‘rish (bo‘lim)'], ['suppliers.manage', 'Qo‘shish va tahrirlash'],
   ] },
-  { key: 'expense_suppliers', label: 'Xarajat ta’minotchilari', items: [
-    ['expense_suppliers.read', 'Ko‘rish (bo‘lim)'], ['expense_suppliers.manage', 'Qo‘shish va tahrirlash'],
-  ] },
   { key: 'clients', label: 'Mijozlar', items: [
     ['clients.read', 'Ko‘rish (bo‘lim)'], ['clients.manage', 'Qo‘shish va tahrirlash'],
   ] },

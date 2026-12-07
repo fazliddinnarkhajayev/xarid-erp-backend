@@ -18,7 +18,7 @@ export class RegistryService implements OnModuleInit {
 
   async reload() {
     const [cur, units] = await Promise.all([
-      this.db('currencies').select('code', 'name', 'decimals', 'active'),
+      this.db('currencies').select('code', 'name', 'decimals', 'active', 'usd_rate'),
       this.db('units').select('code', 'name', 'decimals', 'active'),
     ]);
     setCurrencies(cur);

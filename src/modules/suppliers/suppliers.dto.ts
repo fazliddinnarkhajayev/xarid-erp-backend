@@ -13,9 +13,6 @@ export const supplierSchema = z.object({
 });
 export type SupplierDto = z.infer<typeof supplierSchema>;
 
-/** GOODS — tovar ta’minotchisi (buyurtma, xarid); SERVICE — xarid xarajati ta’minotchisi (logistika, bojxona va h.k.). */
-export type SupplierKind = 'GOODS' | 'SERVICE';
-
 export const supplierListQuery = listQuery.extend({
   country: optStr,
   active: z.enum(['1', '0']).optional(),

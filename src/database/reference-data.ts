@@ -128,7 +128,7 @@ export const ROLE_CODES_DB = ['ADMIN', 'PURCHASE_MANAGER', 'CASHIER', 'ACCOUNTAN
  * Boshlang‘ich rollar (RBAC). `key` — eski users.role kodi (migratsiyada moslash uchun).
  * Administrator — tizim roli: barcha ruxsatlar avtomatik, o‘zgartirilmaydi va o‘chirilmaydi.
  */
-const READ_REFS = ['suppliers.read', 'expense_suppliers.read', 'clients.read', 'products.read', 'references.read'];
+const READ_REFS = ['suppliers.read', 'clients.read', 'products.read', 'references.read'];
 export const DEFAULT_ROLES: { key: string; name: string; description: string; system?: boolean; permissions: string[] }[] = [
   { key: 'ADMIN', name: 'Administrator', description: 'Barcha bo‘limlar va sozlamalar', system: true, permissions: [] },
   {

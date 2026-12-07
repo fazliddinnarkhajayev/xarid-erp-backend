@@ -106,7 +106,7 @@ describe('ro‘yxatlar', () => {
   it('ta’minotchilar: qarz filtri', async () => {
     const r = await api().get('/suppliers?bal=debt');
     expect(r.body.items.map((s: any) => s.name).sort()).toEqual(['Foshan Ceramics', 'Istanbul Hardware', 'Shanghai Tools', 'Toshkent Metall Savdo']);
-    expect(r.body.stats).toMatchObject({ total: 5, debt: 4, adv: 0 });
+    expect(r.body.stats).toMatchObject({ total: 8, debt: 4, adv: 0 }); // 5 tovar + 3 xarajat ta’minotchisi — bitta ro‘yxat
   });
 });
 
@@ -290,7 +290,6 @@ describe('xarid xarajatlari', () => {
     const uzsBefore = await cashBal(uzs);
     expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { supplierId: x1, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.field).toBe('typeId');
     expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.field).toBe('supplierId');
-    expect((await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: s2, date: '2026-11-30', currency: 'UZS', amount: 1 })).body.error.code).toBe('SUPPLIER_KIND');
     const x1Before = await balance(vt, x1, 'UZS');
     const e = await api('dilnoza').post(`/purchases/${pid}/expenses`, { typeId: transport, supplierId: x1, date: '2026-11-30', currency: 'UZS', amount: 150000, comment: 'Yuk mashinasi' });
     expect(e.status).toBe(201);
@@ -692,30 +691,21 @@ describe('kassa: ta’minotchi va mijoz bilan kirim/chiqim (xaridsiz)', () => {
   });
 });
 
-describe('xarajat ta’minotchilari', () => {
-  it('alohida bo‘lim: CRUD, ruxsatlar; tovar ta’minotchilari bilan aralashmaydi; akt sverka', async () => {
+describe('yagona ta’minotchilar, USD kursi, mahsulot ixtiyoriy maydonlari', () => {
+  it('bitta ta’minotchi tovar va xarajat uchun; kassa formasi balansi; akt sverka', async () => {
     const vt = await companyId('VT');
-    const goods = (await api().get('/suppliers?size=100')).body.items.map((x: any) => x.name);
-    const service = (await api().get('/expense-suppliers?size=100')).body.items.map((x: any) => x.name);
-    expect(goods).not.toContain('TransLogistik MChJ');
-    expect(service).toEqual(expect.arrayContaining(['TransLogistik MChJ', 'China Freight Co.']));
-    expect(service).not.toContain('Shanghai Tools');
-    expect((await api().get('/suppliers/options')).body.some((x: any) => x.name === 'TransLogistik MChJ')).toBe(false);
-    expect((await api().get('/expense-suppliers/options')).body.some((x: any) => x.name === 'TransLogistik MChJ')).toBe(true);
+    const names = (await api().get('/suppliers?size=100')).body.items.map((x: any) => x.name);
+    expect(names).toEqual(expect.arrayContaining(['TransLogistik MChJ', 'Shanghai Tools']));
+    expect((await api().get('/expense-suppliers')).status).toBe(404);
 
-    const c = await api().post('/expense-suppliers', { name: 'Ombor Servis', phone: '+998 90 111 11 11' });
+    const c = await api().post('/suppliers', { name: 'Ombor Servis', phone: '+998 90 111 11 11' });
     expect(c.status).toBe(201);
-    expect((await api().get(`/suppliers/${c.body.id}`)).status).toBe(404);
-    expect((await api('sardor').post('/expense-suppliers', { name: 'Yo‘q' })).status).toBe(403);
-    expect((await api('sardor').get('/expense-suppliers')).status).toBe(200);
-
-    // xarid/buyurtma xarajat ta’minotchisiga berilmaydi
+    // xarid ham, xarajat ham shu ta’minotchiga
     const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
     const p1 = (await db('products').first('id')).id;
-    const bad = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: c.body.id, currency: 'USD', warehouseId: wh, date: '2026-12-01', lines: [{ productId: p1, qty: 1, price: 1 }] });
-    expect(bad.body.error.code).toBe('SUPPLIER_KIND');
+    const ok = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: c.body.id, currency: 'USD', warehouseId: wh, date: '2026-12-01', lines: [{ productId: p1, qty: 1, price: 1 }] });
+    expect(ok.status).toBe(201);
 
-    // xarajat → qarz; to‘lov → qarz kamayadi; akt sverkada ikkalasi
     const pur = (await db('purchases').where({ company_id: vt, status: 'POSTED' }).first('id')).id;
     const ty = (await db('purchase_expense_types').where({ code: 'TRANSPORT' }).first('id')).id;
     const e = await api().post(`/purchases/${pur}/expenses`, { typeId: ty, supplierId: c.body.id, date: '2026-12-01', currency: 'USD', amount: 80 });
@@ -723,17 +713,54 @@ describe('xarajat ta’minotchilari', () => {
     const usd = (await db('cash_accounts').where({ name: 'Asosiy kassa USD' }).first('id')).id;
     const pay = await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'PURCHASE_EXPENSE', purchaseExpenseId: e.body.id, date: '2026-12-02', amount: 30, comment: '', post: true });
     expect(pay.status).toBe(201);
-    const d = (await api().get(`/expense-suppliers/${c.body.id}`)).body;
-    expect(d).toMatchObject({ kind: 'SERVICE', balances: [expect.objectContaining({ currency: 'USD', balance: -50 })] });
+    const d = (await api().get(`/suppliers/${c.body.id}`)).body;
+    expect(d.balances).toEqual([expect.objectContaining({ currency: 'USD', balance: -50 })]);
     expect(d.expenses[0]).toMatchObject({ id: e.body.id, amount: 80, paid: 30, outstanding: 50 });
-    expect(d.payments[0]).toMatchObject({ id: pay.body.id, operation: 'PURCHASE_EXPENSE' });
+    // kassa formasi: valyuta bo‘yicha balans (kassachi — ta’minotchi bo‘limiga ruxsatsiz ham)
+    expect((await api('bekzod').get(`/suppliers/${c.body.id}/balances?companyId=${vt}`)).body).toEqual([{ currency: 'USD', balance: -50 }]);
     const r = (await api().get(`/reports/reconciliation?companyId=${vt}&supplierId=${c.body.id}&currency=USD&from=2026-12-01&to=2026-12-31`)).body;
     expect(r.rows.map((x: any) => [x.entryType, x.debit, x.credit])).toEqual([['EXPENSE', 80, 0], ['PAYMENT', 0, 30]]);
-    expect(r).toMatchObject({ purchases: 80, payments: 30, closing: -50 });
-    // xaridsiz "Ta’minotchiga to‘lov" xarajat ta’minotchisiga ham mumkin
-    const adv = await api('bekzod').post('/cash/transactions', { accountId: usd, operation: 'SUPPLIER_PAYMENT', supplierId: c.body.id, date: '2026-12-02', amount: 50, comment: '', post: true });
-    expect(adv.status).toBe(201);
-    expect((await api().get(`/expense-suppliers/${c.body.id}`)).body.balances).toEqual([expect.objectContaining({ currency: 'USD', balance: 0 })]);
+  });
+
+  it('valyuta kursi: xarid va xarajatda yaratilgandagi kurs saqlanadi, USD ekvivalenti', async () => {
+    const vt = await companyId('VT');
+    const s1 = await supplierId('Shanghai Tools');
+    expect((await api().patch('/currencies/UZS', { name: 'O‘zbek so‘mi', decimals: 0, active: true, usdRate: 12500 })).status).toBe(200);
+    expect((await api().get('/currencies')).body.find((x: any) => x.code === 'UZS').usdRate).toBe(12500);
+    // USD kursi doim 1
+    await api().patch('/currencies/USD', { name: 'AQSH dollari', decimals: 2, active: true, usdRate: 5 });
+    expect((await api().get('/currencies')).body.find((x: any) => x.code === 'USD').usdRate).toBe(1);
+    expect((await api().patch('/currencies/UZS', { name: 'O‘zbek so‘mi', decimals: 0, active: true, usdRate: -1 })).status).toBe(422);
+
+    const wh = (await db('warehouses').where({ name: 'Toshkent markaziy ombor' }).first('id')).id;
+    const p1 = (await db('products').first('id')).id;
+    const c = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: s1, currency: 'UZS', warehouseId: wh, date: '2026-12-01', lines: [{ productId: p1, qty: 2, price: 625000 }] });
+    expect((await api().get(`/purchases/${c.body.id}`)).body).toMatchObject({ total: 1250000, usdRate: 12500, usdTotal: 100 });
+    // kurs o‘zgarsa eski xarid o‘z kursida qoladi
+    await api().patch('/currencies/UZS', { name: 'O‘zbek so‘mi', decimals: 0, active: true, usdRate: 10000 });
+    expect((await api().get(`/purchases/${c.body.id}`)).body).toMatchObject({ usdRate: 12500, usdTotal: 100 });
+    const list = (await api().get(`/purchases?q=${(await api().get(`/purchases/${c.body.id}`)).body.number}`)).body.items[0];
+    expect(list).toMatchObject({ usdTotal: 100, warehouse: { id: wh } });
+    const ty = (await db('purchase_expense_types').where({ code: 'TRANSPORT' }).first('id')).id;
+    const e = await api().post(`/purchases/${c.body.id}/expenses`, { typeId: ty, supplierId: s1, date: '2026-12-01', currency: 'UZS', amount: 50000 });
+    expect((await api().get(`/purchases/${c.body.id}`)).body.expenses.find((x: any) => x.id === e.body.id)).toMatchObject({ usdRate: 10000, usdAmount: 5 });
+    // USD xaridi — kurs 1
+    const u = await api('dilnoza').post('/purchases', { companyId: vt, supplierId: s1, currency: 'USD', warehouseId: wh, date: '2026-12-01', lines: [{ productId: p1, qty: 1, price: 7 }] });
+    expect((await api().get(`/purchases/${u.body.id}`)).body).toMatchObject({ usdRate: 1, usdTotal: 7 });
+  });
+
+  it('mahsulot: SKU va tavsiya narxi ixtiyoriy', async () => {
+    const unit = (await db('units').where({ code: 'pcs' }).first('code')).code;
+    const a = await api().post('/products', { name: 'SKUsiz mahsulot', unit, currency: 'USD' });
+    expect(a.status).toBe(201);
+    const b = await api().post('/products', { name: 'SKUsiz mahsulot 2', sku: '', price: '', unit, currency: 'USD' });
+    expect(b.status).toBe(201);
+    const row = (await api().get('/products?q=SKUsiz')).body.items.find((x: any) => x.id === a.body.id);
+    expect(row).toMatchObject({ sku: null, price: null });
+    // buyurtmada ishlatsa bo‘ladi
+    const vt = await companyId('VT');
+    const o = await api('dilnoza').post('/purchase-orders', { companyId: vt, supplierId: await supplierId('Shanghai Tools'), currency: 'USD', date: '2026-12-01', lines: [{ productId: a.body.id, qty: 1, price: 3 }] });
+    expect(o.status).toBe(201);
   });
 });
 

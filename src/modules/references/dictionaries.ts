@@ -32,14 +32,16 @@ interface DictConfig {
   registry?: boolean;
   /** Jadvalda `system` ustuni bor: tizim yozuvlari faolsizlantirilmaydi (dastur ularga kod orqali tayanadi). */
   system?: boolean;
+  /** Valyuta kursi: 1 USD necha birlik (USD uchun doim 1). */
+  usdRate?: boolean;
 }
 
 export const DICTIONARIES: DictConfig[] = [
   {
-    path: 'currencies', table: 'currencies', entity: 'currency', label: 'Valyuta', key: 'code', registry: true,
+    path: 'currencies', table: 'currencies', entity: 'currency', label: 'Valyuta', key: 'code', registry: true, usdRate: true,
     code: { re: /^[A-Z]{3}$/, message: 'Kod ISO 4217 formatida: 3 ta lotin harf (masalan, EUR).', upper: true },
     decimals: { max: 4, label: 'Kasr xonalari' },
-    usage: [['products', 'currency'], ['cash_accounts', 'currency'], ['purchase_orders', 'currency'], ['purchases', 'currency'], ['cash_transactions', 'currency']],
+    usage: [['products', 'currency'], ['cash_accounts', 'currency'], ['purchase_orders', 'currency'], ['purchases', 'currency'], ['cash_transactions', 'currency'], ['purchase_expenses', 'currency']],
   },
   {
     path: 'units', table: 'units', entity: 'unit', label: 'O‘lchov birligi', key: 'code', registry: true,
@@ -75,13 +77,17 @@ function schemaFor(cfg: DictConfig, creating: boolean) {
     shape.code = z.string({ message: 'Kodni kiriting.' }).trim().transform((v) => (c.upper ? v.toUpperCase() : v.toLowerCase())).pipe(z.string().regex(c.re, c.message));
   }
   if (cfg.decimals) shape.decimals = z.coerce.number({ message: 'Kasr xonalarini kiriting.' }).int('Butun son kiriting.').min(0, 'Manfiy bo‘lmasin.').max(cfg.decimals.max, `Ko‘pi bilan ${cfg.decimals.max}.`);
+  if (cfg.usdRate) {
+    shape.usdRate = z.preprocess((v) => (v === '' || v === undefined ? null : v),
+      z.coerce.number({ message: 'Kursni kiriting.' }).positive('Kurs 0 dan katta bo‘lsin.').max(1e12).nullable()).default(null);
+  }
   return z.object(shape);
 }
 
 export function makeDictionaryController(cfg: DictConfig): Type<unknown> {
   const createSchema = schemaFor(cfg, true);
   const updateSchema = schemaFor(cfg, false);
-  type Dto = { code?: string; name: string; active: boolean; decimals?: number };
+  type Dto = { code?: string; name: string; active: boolean; decimals?: number; usdRate?: number | null };
 
   @Controller(cfg.path)
   class DictionaryController {
@@ -109,6 +115,7 @@ export function makeDictionaryController(cfg: DictConfig): Type<unknown> {
         const row: Record<string, unknown> = { name: dto.name, active: dto.active };
         if (cfg.code) row.code = dto.code;
         if (cfg.decimals) row.decimals = dto.decimals;
+        if (cfg.usdRate) row.usd_rate = dto.code === 'USD' ? 1 : dto.usdRate ?? null;
         const [r] = await trx(cfg.table).insert(row).returning(cfg.key);
         const key = r[cfg.key] as string;
         await this.audit.log(trx, cfg.entity, cfg.key === 'id' ? key : null, `${cfg.label} qo‘shildi`, user.id, cfg.code ? `${dto.code} · ${dto.name}` : dto.name);
@@ -133,10 +140,12 @@ export function makeDictionaryController(cfg: DictConfig): Type<unknown> {
           if (used > 0) throw conflict('DECIMALS_LOCKED', `${cfg.decimals.label} o‘zgarmaydi: ${used} ta yozuvda ishlatilgan.`, 'decimals');
           patch.decimals = dto.decimals;
         }
+        if (cfg.usdRate) patch.usd_rate = cur.code === 'USD' ? 1 : dto.usdRate ?? null;
         if ('updated_at' in cur) patch.updated_at = trx.fn.now();
         await trx(cfg.table).where(cfg.key, key).update(patch);
         const what = cur.active !== dto.active ? (dto.active ? 'faollashtirildi' : 'faolsizlantirildi') : 'tahrirlandi';
-        await this.audit.log(trx, cfg.entity, cfg.key === 'id' ? key : null, `${cfg.label} ${what}`, user.id, cfg.code ? `${cur.code} · ${dto.name}` : dto.name);
+        const rateNote = cfg.usdRate && String(cur.usd_rate == null ? '' : Number(cur.usd_rate)) !== String(dto.usdRate ?? '') && cur.code !== 'USD' ? ` · kurs: 1 USD = ${dto.usdRate ?? '—'} ${cur.code}` : '';
+        await this.audit.log(trx, cfg.entity, cfg.key === 'id' ? key : null, `${cfg.label} ${what}`, user.id, (cfg.code ? `${cur.code} · ${dto.name}` : dto.name) + rateNote);
         return { [cfg.key]: key };
       }).finally(() => (cfg.registry ? this.registry.reload() : undefined));
     }
@@ -152,6 +161,7 @@ export function makeDictionaryController(cfg: DictConfig): Type<unknown> {
       if (cfg.code) out.code = r.code;
       if (cfg.system) out.system = r.system;
       if (cfg.decimals) out.decimals = r.decimals;
+      if (cfg.usdRate) out.usdRate = r.usd_rate == null ? null : Number(r.usd_rate);
       return out;
     }
   }

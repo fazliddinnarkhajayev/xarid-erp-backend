@@ -13,10 +13,10 @@ import { AuditService } from '../core/audit.service';
 
 const productSchema = z.object({
   name: z.string().trim().min(2, 'Nomi kamida 2 belgi.'),
-  sku: z.string().trim().min(2, 'SKU kamida 2 belgi.').max(64),
+  sku: z.string().trim().max(64, 'SKU 64 belgidan oshmasin.').nullish().transform((v) => v || null),
   categoryId: z.string().uuid().nullish().transform((v) => v || null),
   unit: z.string({ message: 'O‘lchov birligini tanlang.' }).trim().min(1, 'O‘lchov birligini tanlang.'),
-  price: z.coerce.number().min(0, 'Narx manfiy bo‘lmasin.'),
+  price: z.preprocess((v) => (v === '' || v === undefined ? null : v), z.coerce.number({ message: 'Narx raqam bo‘lsin.' }).min(0, 'Narx manfiy bo‘lmasin.').nullable()).default(null),
   currency: currencyCode,
   active: z.boolean().default(true),
 });
@@ -99,7 +99,7 @@ export class ProductsService {
 
   private map = (p: any) => ({
     id: p.id, name: p.name, sku: p.sku, categoryId: p.category_id, category: p.category_name ?? '', unit: p.unit,
-    price: toNum(p.price), currency: p.currency, active: p.active,
+    price: p.price == null ? null : toNum(p.price), currency: p.currency, active: p.active,
   });
 }
 
